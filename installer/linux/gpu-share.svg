@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2672E4"/>
+      <stop offset="100%" stop-color="#5257E5"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="8" width="112" height="112" rx="26" fill="url(#g)"/>
+  <rect x="34" y="34" width="60" height="60" rx="12" fill="none" stroke="#fff" stroke-width="7"/>
+  <rect x="49" y="49" width="30" height="30" rx="5" fill="#fff"/>
+  <g stroke="#fff" stroke-width="6" stroke-linecap="round">
+    <line x1="48" y1="20" x2="48" y2="31"/><line x1="64" y1="20" x2="64" y2="31"/><line x1="80" y1="20" x2="80" y2="31"/>
+    <line x1="48" y1="97" x2="48" y2="108"/><line x1="64" y1="97" x2="64" y2="108"/><line x1="80" y1="97" x2="80" y2="108"/>
+    <line x1="20" y1="48" x2="31" y2="48"/><line x1="20" y1="64" x2="31" y2="64"/><line x1="20" y1="80" x2="31" y2="80"/>
+    <line x1="97" y1="48" x2="108" y2="48"/><line x1="97" y1="64" x2="108" y2="64"/><line x1="97" y1="80" x2="108" y2="80"/>
+  </g>
+</svg>

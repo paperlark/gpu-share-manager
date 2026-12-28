@@ -1,0 +1,174 @@
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <!--styles-->
+ <Border Background="{DynamicResource Surface}" Padding="26,2,26,16">
+  <Grid>
+   <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*"/>
+   </Grid.RowDefinitions>
+
+   <!-- Row 0: Unified Target Switcher & Clean Controls -->
+   <DockPanel Margin="0,0,0,8">
+    <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0">
+     <Button Name="ToggleExternalBtn" Visibility="Collapsed" Height="34" Padding="11,0" Margin="0,0,8,0" BorderBrush="{DynamicResource SelectedEdge}" Foreground="{DynamicResource Link}" Content="历史 report.html"/>
+     <ComboBox Name="AutoInterval" Height="34" Width="96" SelectedIndex="1" FontSize="12.5" Padding="10,5" VerticalContentAlignment="Center" Margin="0,0,8,0" ToolTip="自动采样刷新间隔">
+      <ComboBoxItem Tag="5" Content="每 5 秒"/>
+      <ComboBoxItem Tag="15" Content="每 15 秒"/>
+      <ComboBoxItem Tag="30" Content="每 30 秒"/>
+      <ComboBoxItem Tag="0" Content="手动刷新"/>
+     </ComboBox>
+     <Button Name="Refresh" Style="{StaticResource primary}" Height="34" Padding="14,0" Content="刷新"/>
+    </StackPanel>
+    <Border HorizontalAlignment="Left" VerticalAlignment="Center" Background="{DynamicResource Group}" CornerRadius="9" Padding="3">
+     <ScrollViewer HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled">
+      <StackPanel Name="HostBar" Orientation="Horizontal"/>
+     </ScrollViewer>
+    </Border>
+   </DockPanel>
+
+   <!-- Row 1: Cohesive Status Line & Source Badge -->
+   <DockPanel Grid.Row="1" Margin="2,0,2,12">
+    <Border Name="SourceBadge" DockPanel.Dock="Right" Visibility="Collapsed" Background="{DynamicResource Soft}" CornerRadius="6" Padding="8,2" VerticalAlignment="Center" Margin="10,0,0,0">
+     <TextBlock Name="SourceBadgeText" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource Link}" Text="机主主机"/>
+    </Border>
+    <TextBlock Name="Meta" Style="{StaticResource soft}" VerticalAlignment="Center" Text="选择主机或已导入的连卡别名，自动实时监控显卡算力、显存、温度与历史趋势。" TextWrapping="Wrap"/>
+   </DockPanel>
+
+   <!-- Row 2A: Native Built-In Live Monitor Dashboard -->
+   <ScrollViewer Grid.Row="2" Name="LiveDashboard" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+    <StackPanel Margin="0,0,2,8">
+     <!-- Empty / Error State Card -->
+     <Border Name="EmptyStateCard" Visibility="Visible" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="12" Padding="26,34">
+      <StackPanel HorizontalAlignment="Center" MaxWidth="520">
+       <TextBlock Name="EmptyStateTitle" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" Text="准备读取显卡实时状态…"/>
+       <TextBlock Name="EmptyStateBody" Style="{StaticResource soft}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" LineHeight="22" Text="机主在「主机管理」添加服务器，或借用人在「我要连卡」导入连接码后，这里都会自动实时展示可用显卡的使用情况与趋势曲线。"/>
+      </StackPanel>
+     </Border>
+
+     <!-- Live Content Stack -->
+     <StackPanel Name="LiveContent" Visibility="Collapsed">
+      <!-- KPI Summary Strip -->
+      <UniformGrid Columns="4" Margin="0,0,0,12">
+       <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="14,11" Margin="0,0,10,0">
+        <StackPanel>
+         <TextBlock Text="在线显卡" Style="{StaticResource soft}" FontSize="12"/>
+         <TextBlock Name="KpiCount" Text="0 张" FontSize="20" FontWeight="SemiBold" Margin="0,4,0,2"/>
+         <TextBlock Name="KpiBusy" Text="—" Style="{StaticResource soft}" FontSize="11.5"/>
+        </StackPanel>
+       </Border>
+       <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="14,11" Margin="0,0,10,0">
+        <StackPanel>
+         <TextBlock Text="平均算力占用" Style="{StaticResource soft}" FontSize="12"/>
+         <TextBlock Name="KpiUtil" Text="0%" FontSize="20" FontWeight="SemiBold" Margin="0,4,0,2"/>
+         <TextBlock Name="KpiUtilSub" Text="实时 GPU 均值" Style="{StaticResource soft}" FontSize="11.5"/>
+        </StackPanel>
+       </Border>
+       <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="14,11" Margin="0,0,10,0">
+        <StackPanel>
+         <TextBlock Text="总显存占用" Style="{StaticResource soft}" FontSize="12"/>
+         <TextBlock Name="KpiMem" Text="0 / 0 G" FontSize="20" FontWeight="SemiBold" Margin="0,4,0,2"/>
+         <TextBlock Name="KpiMemPct" Text="—" Style="{StaticResource soft}" FontSize="11.5"/>
+        </StackPanel>
+       </Border>
+       <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="14,11">
+        <StackPanel>
+         <TextBlock Text="温度 / 功耗" Style="{StaticResource soft}" FontSize="12"/>
+         <TextBlock Name="KpiTemp" Text="— °C" FontSize="20" FontWeight="SemiBold" Margin="0,4,0,2"/>
+         <TextBlock Name="KpiPower" Text="—" Style="{StaticResource soft}" FontSize="11.5"/>
+        </StackPanel>
+       </Border>
+      </UniformGrid>
+
+      <!-- Responsive Uniform GPU Cards Grid -->
+      <Grid Name="GpuCardsHost" Margin="0,0,0,12"/>
+
+      <!-- Built-in Native Real-Time Trend Chart -->
+      <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="12" Padding="16,13" Margin="0,0,0,12">
+       <StackPanel>
+        <DockPanel Margin="0,0,0,8">
+         <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+          <ComboBox Name="ChartGpuFilter" Height="29" MinWidth="100" FontSize="12" Padding="8,3" VerticalContentAlignment="Center" Margin="0,0,8,0"/>
+          <ComboBox Name="ChartRange" Height="29" Width="88" SelectedIndex="1" FontSize="12" Padding="8,3" VerticalContentAlignment="Center">
+           <ComboBoxItem Tag="900" Content="15 分钟"/>
+           <ComboBoxItem Tag="3600" Content="1 小时"/>
+           <ComboBoxItem Tag="86400" Content="24 小时"/>
+           <ComboBoxItem Tag="0" Content="全部记录"/>
+          </ComboBox>
+         </StackPanel>
+         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+          <TextBlock Text="实时占用趋势" FontSize="14.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+          <Border Width="8" Height="8" CornerRadius="4" Background="{DynamicResource Primary}" Margin="14,0,5,0" VerticalAlignment="Center"/>
+          <TextBlock Text="算力 %" FontSize="12" Foreground="{DynamicResource Body}" VerticalAlignment="Center"/>
+          <Border Width="8" Height="8" CornerRadius="4" Background="{DynamicResource Good}" Margin="12,0,5,0" VerticalAlignment="Center"/>
+          <TextBlock Text="显存 %" FontSize="12" Foreground="{DynamicResource Body}" VerticalAlignment="Center"/>
+         </StackPanel>
+        </DockPanel>
+        <Grid Height="174">
+         <Canvas Name="TrendCanvas" ClipToBounds="True"/>
+         <Border Name="TrendEmptyPill" Visibility="Collapsed" HorizontalAlignment="Center" VerticalAlignment="Center" Background="{DynamicResource Surface}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="8" Padding="12,6">
+          <TextBlock Name="TrendEmptyText" Style="{StaticResource soft}" FontSize="12" Text="正在收集采样点，稍候将自动绘制实时趋势曲线…"/>
+         </Border>
+        </Grid>
+       </StackPanel>
+      </Border>
+
+      <!-- Active Processes Card -->
+      <Border Name="ProcsCard" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="12" Padding="16,13" Margin="0,0,0,12">
+       <StackPanel>
+        <DockPanel Margin="0,0,0,8">
+         <TextBlock Name="ProcsSummary" DockPanel.Dock="Right" Style="{StaticResource soft}" FontSize="12" VerticalAlignment="Center"/>
+         <TextBlock Text="显存运行进程" FontSize="14.5" FontWeight="SemiBold"/>
+        </DockPanel>
+        <StackPanel Name="ProcsList"/>
+       </StackPanel>
+      </Border>
+
+      <!-- Borrower Authorized Directory Space Card (visible when gpu-space available) -->
+      <Border Name="SpacesCard" Visibility="Collapsed" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="12" Padding="16,13">
+       <StackPanel>
+        <DockPanel Margin="0,0,0,8">
+         <TextBlock Text="已授权目录剩余空间" FontSize="14.5" FontWeight="SemiBold"/>
+        </DockPanel>
+        <StackPanel Name="SpacesList"/>
+       </StackPanel>
+      </Border>
+     </StackPanel>
+    </StackPanel>
+   </ScrollViewer>
+
+   <!-- Row 2B: Optional External report.html View (only shown when toggled on a host with monitor_dir) -->
+   <Border Grid.Row="2" Name="ExternalReportView" Visibility="Collapsed" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="12" ClipToBounds="True">
+    <Grid>
+     <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/>
+      <RowDefinition Height="*"/>
+     </Grid.RowDefinitions>
+     <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="14,9" Background="{DynamicResource Surface}">
+      <DockPanel>
+       <StackPanel Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+        <ComboBox Name="Days" Height="30" Width="78" SelectedIndex="0" FontSize="12.5" Padding="8,4" VerticalContentAlignment="Center" Margin="0,0,8,0">
+         <ComboBoxItem Tag="7" Content="7 天"/>
+         <ComboBoxItem Tag="30" Content="30 天"/>
+         <ComboBoxItem Tag="0" Content="全部"/>
+        </ComboBox>
+        <Button Name="Regen" Height="30" Padding="11,0" Margin="0,0,8,0" FontSize="12.5" Content="重生成报告"/>
+        <Button Name="OpenBrowser" Height="30" Padding="11,0" FontSize="12.5" Content="浏览器打开"/>
+       </StackPanel>
+       <TextBlock Name="ExternalMeta" Style="{StaticResource soft}" VerticalAlignment="Center" Text="外部历史报告 (report.html)"/>
+      </DockPanel>
+     </Border>
+     <Grid Grid.Row="1">
+      <ContentControl Name="BrowserSlot" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
+      <Border Name="Overlay" Background="{DynamicResource Inset}" Padding="24">
+       <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="480">
+        <TextBlock Name="OverlayTitle" FontSize="16" FontWeight="SemiBold" HorizontalAlignment="Center" Text="正在读取外部 report.html…"/>
+        <TextBlock Name="OverlayBody" Style="{StaticResource soft}" HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap" Margin="0,8,0,0" Text=""/>
+       </StackPanel>
+      </Border>
+     </Grid>
+    </Grid>
+   </Border>
+  </Grid>
+ </Border>
+</UserControl>

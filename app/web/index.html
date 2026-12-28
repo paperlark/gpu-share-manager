@@ -1,0 +1,1459 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GPU 共享管理器</title>
+<style>
+:root {
+  --bg: #f4f6fb; --surface: #ffffff; --surface2: #f8fafd; --border: #dce3ee;
+  --text: #162033; --muted: #5b6a82; --accent: #2672e4; --accent-hover: #1d5ec2;
+  --accent-soft: #eaf2ff; --ok: #15803d; --ok-bg: #e8f7ee; --warn: #b45309;
+  --warn-bg: #fef3c7; --danger: #c62828; --danger-bg: #fdecec; --shadow: 0 4px 18px rgba(15,23,42,.06);
+}
+[data-theme="dark"] {
+  --bg: #0f1623; --surface: #172033; --surface2: #1d283f; --border: #2a3752;
+  --text: #e8eef8; --muted: #93a4be; --accent-soft: rgba(59,130,246,.18);
+  --ok: #4ade80; --ok-bg: rgba(34,197,94,.16); --warn: #fbbf24;
+  --warn-bg: rgba(245,158,11,.18); --danger: #f87171; --danger-bg: rgba(239,68,68,.18);
+  --shadow: 0 6px 24px rgba(0,0,0,.35);
+}
+[data-accent="orange"] { --accent: #ea580c; --accent-hover: #c2410c; --accent-soft: rgba(234,88,12,.14); }
+[data-accent="purple"] { --accent: #6d28d9; --accent-hover: #5b21b6; --accent-soft: rgba(109,40,217,.14); }
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif; background: var(--bg); color: var(--text); font-size: 14px; }
+button, input, select, textarea { font: inherit; color: inherit; }
+.layout { display: grid; grid-template-columns: 280px 1fr; height: 100vh; overflow: hidden; }
+.sidebar { background: var(--surface); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 14px; gap: 12px; overflow: hidden; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand-icon { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, var(--accent), #5257e5); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 16px; flex-shrink: 0; }
+.brand-title { font-weight: 700; font-size: 15px; }
+.brand-sub { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 195px; }
+.search { width: 100%; padding: 8px 11px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface2); outline: none; }
+.search:focus { border-color: var(--accent); }
+.pills { display: flex; gap: 6px; }
+.pill { flex: 1; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); cursor: pointer; font-size: 12.5px; text-align: center; }
+.pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
+.lease-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; padding-right: 2px; }
+.lease-item { padding: 10px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); cursor: pointer; transition: border-color .15s; }
+.lease-item:hover { border-color: var(--accent); }
+.lease-item.selected { border-color: var(--accent); background: var(--accent-soft); }
+.lease-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 4px; }
+.lease-who { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { display: inline-block; padding: 2px 7px; border-radius: 999px; font-size: 11.5px; font-weight: 600; }
+.badge-ok { background: var(--ok-bg); color: var(--ok); }
+.badge-warn { background: var(--warn-bg); color: var(--warn); }
+.badge-muted { background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
+.badge-accent { background: var(--accent-soft); color: var(--accent); }
+.lease-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; font-size: 12.5px; }
+.theme-row { display: flex; align-items: center; justify-content: space-between; }
+.dots { display: flex; gap: 6px; align-items: center; }
+.dot { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; cursor: pointer; }
+.dot.active { border-color: var(--text); }
+.link-btn { background: none; border: none; padding: 4px 2px; text-align: left; color: var(--muted); cursor: pointer; text-decoration: none; display: flex; align-items: center; gap: 6px; font-size: 12.5px; }
+.link-btn:hover { color: var(--accent); }
+.main { display: flex; flex-direction: column; overflow: hidden; }
+.topbar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 22px; background: var(--surface); border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+.tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tab { padding: 8px 13px; border-radius: 9px; border: 1px solid transparent; background: transparent; cursor: pointer; font-weight: 500; color: var(--muted); }
+.tab:hover { background: var(--surface2); color: var(--text); }
+.tab.active { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.btn { padding: 8px 14px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; font-weight: 500; transition: all .15s; }
+.btn:hover:not(:disabled) { border-color: var(--accent); color: var(--accent); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+.btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
+.btn-primary:hover:not(:disabled) { background: var(--accent-hover); color: #fff; border-color: var(--accent-hover); }
+.btn-danger { color: var(--danger); border-color: rgba(198,40,40,.35); background: var(--danger-bg); }
+.btn-danger:hover:not(:disabled) { border-color: var(--danger); color: var(--danger); }
+.btn-sm { padding: 5px 10px; font-size: 12.5px; border-radius: 7px; }
+.content { flex: 1; overflow-y: auto; padding: 20px 24px 36px; }
+.card { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 18px 20px; box-shadow: var(--shadow); margin-bottom: 16px; }
+.card-title { font-size: 15.5px; font-weight: 700; margin: 0 0 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.hero { background: linear-gradient(135deg, var(--accent-soft), var(--surface)); border: 1px solid var(--border); border-radius: 16px; padding: 24px; margin-bottom: 18px; }
+.hero h2 { margin: 0 0 8px; font-size: 21px; }
+.hero p { margin: 0 0 16px; color: var(--muted); line-height: 1.6; }
+.countdown { font-size: 30px; font-weight: 700; letter-spacing: .5px; color: var(--accent); margin: 4px 0 10px; font-variant-numeric: tabular-nums; }
+.kv-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin-top: 12px; }
+.kv { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; }
+.kv-k { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+.kv-v { font-weight: 600; word-break: break-all; }
+.row-actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.code-box { background: var(--surface2); border: 1px dashed var(--accent); border-radius: 10px; padding: 10px 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; word-break: break-all; margin-top: 10px; }
+.tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
+.tbl th, .tbl td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.tbl th { color: var(--muted); font-weight: 600; font-size: 12px; }
+.gpu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 14px; }
+.gpu-card { border: 1px solid var(--border); background: var(--surface2); border-radius: 12px; padding: 14px; }
+.bar-wrap { height: 8px; border-radius: 999px; background: var(--border); overflow: hidden; margin: 5px 0 8px; }
+.bar-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width .25s; }
+.bar-mem { background: #10b981; }
+.bar-high { background: #ef4444; }
+.form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.field { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; }
+.field label { font-size: 12.5px; font-weight: 600; color: var(--muted); }
+.field input, .field select, .field textarea { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); outline: none; width: 100%; }
+.field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+.check-group { display: flex; gap: 8px; flex-wrap: wrap; }
+.check-chip { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); cursor: pointer; font-size: 12.5px; }
+.modal-bg { position: fixed; inset: 0; background: rgba(15,23,42,.52); display: none; place-items: center; z-index: 50; padding: 18px; }
+.modal-bg.open { display: grid; }
+.modal { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; width: min(680px, 100%); max-height: 90vh; overflow-y: auto; padding: 20px 22px; box-shadow: 0 20px 60px rgba(0,0,0,.35); }
+.toast { position: fixed; right: 20px; bottom: 20px; background: #111827; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 13px; box-shadow: 0 10px 30px rgba(0,0,0,.28); display: none; z-index: 80; max-width: 460px; }
+.toast.show { display: block; }
+.toast.err { background: #b91c1c; }
+.muted { color: var(--muted); font-size: 12.5px; }
+pre.cli { background: var(--surface2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; overflow-x: auto; font-size: 12.5px; line-height: 1.6; }
+.statusbar { padding: 7px 22px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); background: var(--surface); display: flex; justify-content: space-between; gap: 12px; }
+@media (max-width: 860px) {
+  .layout { grid-template-columns: 1fr; height: auto; min-height: 100vh; }
+  .sidebar { max-height: 280px; border-right: none; border-bottom: 1px solid var(--border); }
+  .form-grid { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-icon">G</div>
+      <div>
+        <div class="brand-title">GPU 共享管理器</div>
+        <div class="brand-sub" id="brandSub">正在加载…</div>
+      </div>
+    </div>
+    <input class="search" id="searchInput" placeholder="搜索使用人、用途或设备…">
+    <div class="pills">
+      <button class="pill active" data-filter="all">全部</button>
+      <button class="pill" data-filter="active">有效</button>
+      <button class="pill" data-filter="closed">历史</button>
+    </div>
+    <div class="lease-list" id="leaseList"></div>
+    <div class="sidebar-foot">
+      <div class="theme-row">
+        <div class="dots">
+          <span class="muted">主题</span>
+          <button class="dot active" style="background:#2672e4" data-accent="blue" title="蓝色"></button>
+          <button class="dot" style="background:#ea580c" data-accent="orange" title="橙色"></button>
+          <button class="dot" style="background:#6d28d9" data-accent="purple" title="紫色"></button>
+        </div>
+        <label style="cursor:pointer;display:flex;align-items:center;gap:5px"><input type="checkbox" id="darkToggle"> 深色</label>
+      </div>
+      <a class="link-btn" href="https://login.tailscale.com/admin/machines" target="_blank" rel="noreferrer">↗ 分享本机 (Tailscale)</a>
+      <a class="link-btn" id="githubLink" href="https://github.com/paperlark/gpu-share-manager" target="_blank" rel="noreferrer">↗ GitHub 项目主页</a>
+      <button class="link-btn" id="btnCheckUpdate">↻ <span id="verLabel">检查更新</span></button>
+    </div>
+  </aside>
+
+  <section class="main">
+    <header class="topbar">
+      <nav class="tabs" id="navTabs">
+        <button class="tab active" data-tab="detail">授权详情</button>
+        <button class="tab" data-tab="files">文件管理</button>
+        <button class="tab" data-tab="monitor">显卡监控</button>
+        <button class="tab" data-tab="hosts">主机管理</button>
+        <button class="tab" data-tab="borrower">我要连卡</button>
+        <button class="tab" data-tab="tutorial">使用教程</button>
+      </nav>
+      <button class="btn btn-primary" id="btnNewGrant">+ 新建授权</button>
+    </header>
+    <main class="content" id="content"></main>
+    <footer class="statusbar">
+      <span id="statusLeft">就绪</span>
+      <span id="statusRight">127.0.0.1 本地安全会话</span>
+    </footer>
+  </section>
+</div>
+
+<!-- Grant Modal -->
+<div class="modal-bg" id="grantModal">
+  <div class="modal">
+    <div class="card-title">
+      <span id="grantModalTitle">新建 GPU 授权</span>
+      <button class="btn btn-sm" onclick="closeModal('grantModal')">关闭</button>
+    </div>
+    <div class="field">
+      <label>目标主机</label>
+      <select id="gHost"></select>
+    </div>
+    <div class="field">
+      <label>选择分配的显卡</label>
+      <div class="check-group" id="gGpus"></div>
+    </div>
+    <div class="field" id="gNetModeField">
+      <label>连接方式</label>
+      <div class="pills" id="gNetMode">
+        <button type="button" class="pill active" data-net="easytier">EasyTier 跨网（免装·国内快）</button>
+        <button type="button" class="pill" data-net="tailscale">Tailscale 跨网（事前锁单机）</button>
+        <button type="button" class="pill" data-net="lan">局域网直连</button>
+      </div>
+    </div>
+    <div id="gReopenNote" style="display:none;background:var(--surface2);border:1px solid var(--border);border-radius:9px;padding:10px 12px;margin-bottom:12px" class="muted">
+      沿用原连接码与网络通道，对方已导入的 SSH 别名可直接重连，无需重新导入。
+    </div>
+    <div id="gEtSection">
+      <div class="field">
+        <label style="display:flex;justify-content:space-between;align-items:center">
+          <span>中转与打洞节点（优先 P2P 直连，失败自动中转）</span>
+          <span>
+            <button type="button" class="btn btn-sm" id="btnSetCustomRelay">自定义中转</button>
+            <button type="button" class="btn btn-sm" id="btnRefreshEtRelays">测速刷新</button>
+          </span>
+        </label>
+        <select id="gEtRelay"><option value="auto">自动选最快国内公益节点（推荐）</option></select>
+      </div>
+      <div class="field" style="background:var(--inset);padding:10px 12px;border-radius:9px;border:1px solid var(--edge)">
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:0">
+          <input type="checkbox" id="gEtLock" checked>
+          <span>首次连上后自动锁定单台设备（默认开启，防连接码被转借多人共用）</span>
+        </label>
+        <div class="muted" id="gEtHint" style="margin-top:4px">借用人免装任何组网软件、免账号；首次连上即绑定其电脑，其他电脑接入将被拦截。</div>
+      </div>
+    </div>
+    <div id="gTsSection" style="display:none">
+      <div class="field">
+        <label style="display:flex;justify-content:space-between;align-items:center">
+          <span>选择目标设备（本人 / 已共享）</span>
+          <span>
+            <button type="button" class="btn btn-sm" id="btnRenamePeer">设别名</button>
+            <button type="button" class="btn btn-sm" id="btnRefreshPeers">刷新设备</button>
+          </span>
+        </label>
+        <select id="gPeer"></select>
+        <div class="muted" id="gPeerDetail" style="margin-top:4px"></div>
+      </div>
+    </div>
+    <div id="gLanSection" style="display:none">
+      <div class="form-grid">
+        <div class="field">
+          <label>本机局域网监听 IP（IPv4 / IPv6）</label>
+          <select id="gLanBind"></select>
+        </div>
+        <div class="field">
+          <label>对方局域网 IP（留空允许同网段凭码连入）</label>
+          <input id="gLanPeer" placeholder="可选，如 192.168.1.50 或 2001:da8::1">
+        </div>
+      </div>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>授权类型</label>
+        <select id="gRole"><option value="外借">外借</option><option value="自用">自用</option></select>
+      </div>
+      <div class="field">
+        <label>使用人 / 设备备注</label>
+        <input id="gWho" maxlength="32" placeholder="例如 张三 / 我的笔记本">
+      </div>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>有效分钟（1–525600）</label>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input id="gMinutes" type="number" min="1" max="525600" value="120">
+          <label style="white-space:nowrap;font-weight:400;display:flex;align-items:center;gap:4px"><input type="checkbox" id="gUnlimited"> 不过期</label>
+        </div>
+      </div>
+      <div class="field">
+        <label>用途（可选）</label>
+        <input id="gPurpose" maxlength="100" placeholder="例如 课程实验 / 模型调试">
+      </div>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>系统内存上限 (GiB，0 为不限)</label>
+        <select id="gMem">
+          <option value="24" selected>24 GiB</option><option value="16">16 GiB</option>
+          <option value="32">32 GiB</option><option value="64">64 GiB</option>
+          <option value="128">128 GiB</option><option value="8">8 GiB</option><option value="0">不额外限制</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>CPU 核数上限（0 为不限）</label>
+        <select id="gCpu">
+          <option value="8" selected>8 核</option><option value="4">4 核</option>
+          <option value="12">12 核</option><option value="16">16 核</option>
+          <option value="24">24 核</option><option value="32">32 核</option><option value="0">不额外限制</option>
+        </select>
+      </div>
+    </div>
+    <div class="field" id="gExtraWrap" style="display:none">
+      <label>附加目录（按需勾选，默认仅提供主工作目录）</label>
+      <div class="check-group" id="gExtras"></div>
+    </div>
+    <div class="row-actions" style="justify-content:flex-end">
+      <button class="btn" onclick="closeModal('grantModal')">取消</button>
+      <button class="btn btn-primary" id="btnSubmitGrant">立即开通并生成连接码</button>
+    </div>
+  </div>
+</div>
+
+<!-- Host Editor Modal -->
+<div class="modal-bg" id="hostModal">
+  <div class="modal">
+    <div class="card-title">
+      <span id="hostModalTitle">编辑主机配置</span>
+      <button class="btn btn-sm" onclick="closeModal('hostModal')">关闭</button>
+    </div>
+    <div class="form-grid">
+      <div class="field">
+        <label>连接模式</label>
+        <select id="hTransport">
+          <option value="ssh">远程 SSH 主机</option>
+          <option value="local">Linux 本机 GPU 宿主（免 SSH 直跑）</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>主机 ID（字母数字._-）</label>
+        <input id="hId" maxlength="32" placeholder="例如 lab-4090">
+      </div>
+    </div>
+    <div class="form-grid" id="hSshRow">
+      <div class="field"><label>SSH 别名（~/.ssh/config 中 Host）</label><input id="hSshHost" placeholder="例如 my-gpu-server"></div>
+      <div class="field"><label>自定义 SSH 配置文件（可选）</label><input id="hSshConfig" placeholder="留空默认 ~/.ssh/config"></div>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label>展示名称 / 别名</label><input id="hLabel" maxlength="64" placeholder="例如 RTX 4090 · 实验室"></div>
+      <div class="field"><label>Linux 用户名（禁止 root）</label><input id="hUser"></div>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label>用户主目录 ($HOME)</label><input id="hHome" placeholder="/home/alice"></div>
+      <div class="field"><label>授权工作根目录（默认同 $HOME）</label><input id="hWorkspace" placeholder="/home/alice"></div>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label>中转监听端口 (1024-65535)</label><input id="hPort" type="number" min="1024" max="65535" value="24090"></div>
+      <div class="field"><label>显卡数量 (1-16)</label><input id="hGpuCount" type="number" min="1" max="16" value="1"></div>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label>显卡型号（可选，混插留空）</label><input id="hGpuModel" placeholder="例如 RTX 4090"></div>
+      <div class="field"><label>客户端默认 SSH 别名</label><input id="hDefAlias" placeholder="例如 gpu-lab4090"></div>
+    </div>
+    <div class="field">
+      <label>开放共享的显卡卡池（勾选 = 允许共享，取消 = 保留自用）</label>
+      <div class="check-group" id="hEnabledGpus"></div>
+    </div>
+    <div class="field">
+      <label style="display:flex;justify-content:space-between;align-items:center">
+        <span>附加目录（可选，支持多个，如数据盘 / 大容量盘）</span>
+        <button type="button" class="btn btn-sm" id="btnAddExtraRow">+ 添加目录</button>
+      </label>
+      <div id="hExtraList" style="display:flex;flex-direction:column;gap:8px"></div>
+    </div>
+    <div class="field"><label>可选外部 report.html 目录（留空使用内置实时监控）</label><input id="hMonitorDir" placeholder="例如 /home/alice/gpu-monitor"></div>
+    <div id="hWarnings" class="muted" style="color:var(--warn);margin-bottom:10px"></div>
+    <div class="row-actions" style="justify-content:flex-end">
+      <button class="btn" onclick="closeModal('hostModal')">取消</button>
+      <button class="btn btn-primary" id="btnSaveHost">保存主机</button>
+    </div>
+  </div>
+</div>
+
+<!-- Backup Channel Modal (EasyTier -> Tailscale) -->
+<div class="modal-bg" id="backupModal">
+  <div class="modal" style="max-width:540px">
+    <div class="card-title">
+      <span>动态加绑 Tailscale 备用通道</span>
+      <button class="btn btn-sm" onclick="closeModal('backupModal')">关闭</button>
+    </div>
+    <div class="muted" style="margin-bottom:10px">不中断当前任务与工作目录；加绑后生成双通道连接码，EasyTier 故障将自动切换至 Tailscale。</div>
+    <div class="field">
+      <label style="display:flex;justify-content:space-between;align-items:center">
+        <span>选择对方 Tailscale 设备</span>
+        <span>
+          <a href="https://login.tailscale.com/admin/machines" target="_blank" rel="noopener" style="font-size:12px;color:var(--accent);margin-right:10px">去 Tailscale 分享本机 ↗</a>
+          <button type="button" class="btn btn-sm" onclick="refreshBackupPeers()">刷新设备</button>
+        </span>
+      </label>
+      <select id="bkTsPeer"></select>
+      <div id="bkPeerHint" class="muted" style="margin-top:6px"></div>
+    </div>
+    <div class="row-actions" style="justify-content:flex-end">
+      <button class="btn" onclick="closeModal('backupModal')">取消</button>
+      <button class="btn btn-primary" id="btnConfirmBackup">确认加绑备用通道</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const S = {
+  state: null, peers: null, easytier: null, borrower: null,
+  tab: 'detail', filter: 'all', search: '', selectedUnit: null,
+  codeCache: {},
+  fileUnit: '', fileSummary: null, filePage: null, fileDisk: '',
+  monSource: '', monWindow: 3600, monData: null, monTimer: null, monAuto: 5,
+  scanResult: null, editingHost: null, grantSource: null, grantNet: 'easytier',
+};
+
+function esc(v) {
+  return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg, isErr = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast show' + (isErr ? ' err' : '');
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.classList.remove('show'), 3600);
+}
+async function api(method, path, body) {
+  const opts = { method, headers: { 'X-GPU-Requested': '1', 'Accept': 'application/json' } };
+  if (body !== undefined) {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(body);
+  }
+  const resp = await fetch(path, opts);
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  return data;
+}
+async function copyText(text, label = '已复制到剪贴板') {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(label);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove(); toast(label);
+  }
+}
+function fmtRemain(row) {
+  if (!row) return '';
+  if (['已撤销','已到期','已停止'].includes(row.state)) return row.state;
+  if (row.expires == null) return '不过期';
+  const left = Math.max(0, Math.floor(row.expires - Date.now() / 1000));
+  const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), s = left % 60;
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+}
+function fmtTime(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+function fmtBytes(b) {
+  if (!b) return '0 B';
+  const u = ['B','KiB','MiB','GiB','TiB'];
+  let i = 0, v = Number(b);
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${u[i]}`;
+}
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+
+// Theme persistence
+(function initTheme() {
+  const th = localStorage.getItem('gpu_theme') || 'light';
+  const ac = localStorage.getItem('gpu_accent') || 'blue';
+  document.documentElement.dataset.theme = th;
+  document.documentElement.dataset.accent = ac;
+  document.getElementById('darkToggle').checked = th === 'dark';
+  document.querySelectorAll('.dot').forEach(d => d.classList.toggle('active', d.dataset.accent === ac));
+  document.getElementById('darkToggle').onchange = e => {
+    const v = e.target.checked ? 'dark' : 'light';
+    document.documentElement.dataset.theme = v; localStorage.setItem('gpu_theme', v);
+  };
+  document.querySelectorAll('.dot').forEach(d => d.onclick = () => {
+    document.documentElement.dataset.accent = d.dataset.accent;
+    localStorage.setItem('gpu_accent', d.dataset.accent);
+    document.querySelectorAll('.dot').forEach(x => x.classList.toggle('active', x === d));
+  });
+})();
+
+function renderSidebar() {
+  const st = S.state;
+  if (!st) return;
+  const plat = st.platform === 'linux' ? 'Linux' : 'Windows';
+  const hostSummary = st.hosts.length
+    ? st.hosts.map(h => `${h.gpu_model || 'GPU'} × ${h.gpu_count}`).join(' / ')
+    : `${plat} 本地管理端`;
+  document.getElementById('brandSub').textContent = hostSummary;
+  document.getElementById('verLabel').textContent = `v${st.app_version} · 检查更新`;
+  document.getElementById('githubLink').href = `https://github.com/${st.github_repo}`;
+  document.getElementById('statusLeft').textContent = `数据目录：${st.data_dir}`;
+  const ports = st.hosts.map(h => h.port).join(' / ');
+  document.getElementById('statusRight').textContent = `${plat} · ${ports ? 'TCP ' + ports : '未配置主机'}`;
+
+  const q = S.search.trim().toLowerCase();
+  const rows = (st.rows || []).filter(r => {
+    const isClosed = ['已撤销','已到期','已停止'].includes(r.state);
+    if (S.filter === 'active' && isClosed) return false;
+    if (S.filter === 'closed' && !isClosed) return false;
+    if (q && !`${r.who} ${r.purpose} ${r.device} ${r.host_label} ${r.unit}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  if (rows.length && (!S.selectedUnit || !st.rows.some(x => x.unit === S.selectedUnit))) {
+    S.selectedUnit = rows[0].unit;
+  }
+  const el = document.getElementById('leaseList');
+  if (!rows.length) {
+    el.innerHTML = `<div class="muted" style="padding:12px 4px">暂无授权记录</div>`;
+    return;
+  }
+  el.innerHTML = rows.map(r => {
+    const badgeCls = r.state === '使用中' ? 'badge-ok' : (r.state === '开通中' || r.state === '收回中' ? 'badge-warn' : 'badge-muted');
+    return `<div class="lease-item ${r.unit === S.selectedUnit ? 'selected' : ''}" data-unit="${esc(r.unit)}">
+      <div class="lease-top">
+        <span class="lease-who">${esc(r.who)}</span>
+        <span class="badge ${badgeCls}">${esc(r.state)}</span>
+      </div>
+      <div class="lease-sub">${esc(r.host_label)} · GPU ${esc(r.gpus)} · ${esc(r.role)}</div>
+      <div class="lease-sub">${esc(r.device || '')}</div>
+    </div>`;
+  }).join('');
+  el.querySelectorAll('.lease-item').forEach(node => {
+    node.onclick = () => { S.selectedUnit = node.dataset.unit; S.tab = 'detail'; syncTabs(); renderSidebar(); renderContent(); };
+  });
+}
+
+function syncTabs() {
+  document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
+}
+
+function renderContent() {
+  if (!S.state) return;
+  if (S.tab === 'detail') renderDetail();
+  else if (S.tab === 'files') renderFiles();
+  else if (S.tab === 'monitor') renderMonitor();
+  else if (S.tab === 'hosts') renderHosts();
+  else if (S.tab === 'borrower') renderBorrower();
+  else if (S.tab === 'tutorial') renderTutorial();
+}
+
+function renderDetail() {
+  const c = document.getElementById('content');
+  const row = (S.state.rows || []).find(r => r.unit === S.selectedUnit);
+  if (!row) {
+    const isLinux = S.state.local_host_supported;
+    c.innerHTML = `<div class="hero">
+      <div class="badge badge-accent" style="margin-bottom:8px">多机共享 · 本机直跑 · 加密连接码 · SSH 沙箱</div>
+      <h2>欢迎使用 GPU 共享管理器</h2>
+      <p>无需 root 权限，即可把本机或远程 Linux GPU 机器以独立沙箱借给他人（支持单卡隔离、目录隔离、限时强断与 VS Code Remote-SSH）。借用人粘贴加密连接码即可一键连上。</p>
+      <div class="row-actions">
+        ${isLinux ? `<button class="btn btn-primary" onclick="quickProbeLocal()">一键添加本机 Linux GPU 宿主</button>` : ''}
+        <button class="btn ${isLinux ? '' : 'btn-primary'}" onclick="switchTab('hosts')">管理 / 扫描主机</button>
+        <button class="btn" onclick="switchTab('borrower')">我是借用人 · 一键连卡</button>
+        <button class="btn" onclick="switchTab('tutorial')">查看使用教程</button>
+      </div>
+    </div>`;
+    return;
+  }
+  const active = row.state === '使用中';
+  const closed = ['已撤销','已到期','已停止'].includes(row.state);
+  const badgeCls = active ? 'badge-ok' : (closed ? 'badge-muted' : 'badge-warn');
+  const cachedCode = S.codeCache[row.unit];
+  const extrasTxt = (row.extra_dirs || []).length
+    ? row.extra_dirs.map(e => `${e.name} (${e.mount})`).join('、')
+    : '仅主工作目录';
+
+  c.innerHTML = `<div class="card">
+    <div class="card-title">
+      <div>
+        <span style="font-size:19px">${esc(row.who)} / ${esc(row.role)}</span>
+        <div class="muted" style="margin-top:3px">${esc(row.host_label)} · ${esc(row.purpose)} · ${row.transport === 'local' ? '本机直跑' : 'SSH 中转'}</div>
+      </div>
+      <span class="badge ${badgeCls}" style="font-size:13px;padding:4px 10px">${esc(row.state)}</span>
+    </div>
+    <div style="background:var(--surface2);border:1px solid var(--border);border-radius:12px;padding:14px 16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">
+        <span class="muted">${active ? '剩余有效时间' : '当前状态'}</span>
+        <span class="muted">GPU ${esc(row.gpus)} · 内存 ${row.memory || '不限'} GiB · CPU ${row.cpu || '不限'} 核</span>
+      </div>
+      <div class="countdown" id="liveCountdown">${esc(fmtRemain(row))}</div>
+      <div class="muted">创建时间：${fmtTime(row.created)}${row.expires ? ' · 截止：' + fmtTime(row.expires) : ''}${row.ended ? ' · 结束：' + fmtTime(row.ended) : ''}</div>
+    </div>
+    <div class="row-actions">
+      ${row.has_code ? `<button class="btn btn-primary" onclick="fetchAndCopyCode('${esc(row.unit)}')">复制加密连接码 ${row.code_short ? '#' + esc(row.code_short) : ''}</button>` : ''}
+      ${active ? `<button class="btn" onclick="promptExtend('${esc(row.unit)}', ${row.revision || 0})">延长 / 改限时</button>` : ''}
+      ${active ? `<button class="btn" onclick="promptGpus('${esc(row.unit)}', ${row.revision || 0}, '${esc(row.target)}', '${esc(row.gpus)}')">调整显卡</button>` : ''}
+      ${active && !row.backup_mode && (row.net_mode === 'easytier' || row.net_mode === 'tailscale') ? `<button class="btn" onclick="openBackupModal('${esc(row.unit)}')">${row.net_mode === 'easytier' ? '+ Tailscale 备用' : '+ EasyTier 加速'}</button>` : ''}
+      ${active && (row.net_mode === 'easytier' || row.backup_mode === 'easytier') && row.et_lock_device && row.et_bound_id ? `<button class="btn" onclick="doEtUnbind('${esc(row.unit)}')">重置设备绑定</button>` : ''}
+      ${active && (row.net_mode === 'easytier' || row.backup_mode === 'easytier') ? `<button class="btn" onclick="doEtToggleLock('${esc(row.unit)}', ${!row.et_lock_device})">${row.et_lock_device ? '关闭单机锁' : '开启单机锁'}</button>` : ''}
+      ${closed && !row.archived && row.has_code ? `<button class="btn btn-primary" onclick="openGrantModal('${esc(row.unit)}')">沿用连接码重新开通</button>` : ''}
+      ${active ? `<button class="btn btn-danger" onclick="doRevoke('${esc(row.unit)}', false)">提前撤销（保留目录）</button>` : ''}
+      <button class="btn btn-danger" onclick="doRevoke('${esc(row.unit)}', true)">${closed ? '删除记录并清理目录' : '撤销并删除目录'}</button>
+    </div>
+    ${cachedCode ? `<div class="code-box">${esc(cachedCode.token)}</div>` : ''}
+    <div class="kv-grid">
+      <div class="kv"><div class="kv-k">来源设备与通道</div><div class="kv-v">${esc(row.device || '—')} · ${esc(row.peer || '')} (${row.net_mode === 'easytier' ? ('EasyTier' + (row.et_tunnel && row.et_tunnel.label ? ' · ' + row.et_tunnel.label : '')) : (row.net_mode === 'lan' ? '局域网直连' : 'Tailscale')})${row.backup_mode === 'tailscale' ? ` · <span class="badge badge-ok">Tailscale 备用：${esc(row.ts_backup_device || row.ts_backup_peer || '')}${row.ts_same_machine === true ? ' ✓同机' : (row.ts_same_machine === false ? ' ⚠非同机' : '')}</span>` : (row.backup_mode === 'easytier' ? ` · <span class="badge badge-ok">EasyTier 加速${row.et_tunnel && row.et_tunnel.label ? ' (' + esc(row.et_tunnel.label) + ')' : ''}${row.ts_same_machine === true ? ' ✓同机' : ''}</span>` : '')}${row.et_blocked_count ? ` · <span style="color:var(--danger)">已拦截 ${row.et_blocked_count} 次他机接入 (${esc(row.et_last_blocked || '')})</span>` : ''}</div></div>
+      <div class="kv"><div class="kv-k">目录范围</div><div class="kv-v">${esc(extrasTxt)}</div></div>
+      <div class="kv"><div class="kv-k">组机隔离目录</div><div class="kv-v">${esc(row.workspace_root)}/${esc(row.unit)}</div></div>
+      <div class="kv"><div class="kv-k">最近成功登录</div><div class="kv-v">${row.used ? fmtTime(row.used) : '未见成功登录（首次登录后才建目录）'}</div></div>
+      <div class="kv"><div class="kv-k">公钥指纹</div><div class="kv-v" style="font-size:12px">${esc(row.fingerprint || '—')}</div></div>
+      <div class="kv"><div class="kv-k">授权编号</div><div class="kv-v">${esc(row.unit)}</div></div>
+    </div>
+  </div>`;
+}
+
+async function fetchAndCopyCode(unit) {
+  try {
+    const res = await api('POST', '/api/leases/code', { unit });
+    S.codeCache[unit] = res;
+    renderDetail();
+    await copyText(res.token, `已复制加密连接码 (#${res.short4 || ''})，发给对方一键导入即可`);
+  } catch (e) { toast(e.message, true); }
+}
+async function promptExtend(unit, rev) {
+  const ans = prompt('输入要延长的分钟数（例如 60；输入 0 改为不过期）：', '60');
+  if (ans === null) return;
+  const n = parseInt(ans.trim(), 10);
+  if (isNaN(n) || n < 0 || n > 525600) return toast('请输入 0 至 525600 之间的整数', true);
+  try {
+    const res = await api('POST', '/api/leases/adjust', { unit, revision: rev, minutes: n, unlimited: n === 0 });
+    S.state = res.state; renderSidebar(); renderDetail(); toast('有效期已更新');
+  } catch (e) { toast(e.message, true); }
+}
+async function promptGpus(unit, rev, target, curGpus) {
+  const host = (S.state.hosts || []).find(h => h.id === target);
+  const hint = host ? `可选卡池：${(host.enabled_gpus || []).join(',')}` : '';
+  const ans = prompt(`输入新的显卡编号列表（逗号分隔，${hint}）：`, curGpus);
+  if (!ans || ans.trim() === curGpus) return;
+  try {
+    const res = await api('POST', '/api/leases/adjust-gpus', { unit, revision: rev, gpus: ans.trim() });
+    S.state = res.state; renderSidebar(); renderDetail(); toast('显卡权限已动态更新（新建 SSH 会话立即生效）');
+  } catch (e) { toast(e.message, true); }
+}
+async function doEtUnbind(unit) {
+  if (!confirm('确定重置该授权的单设备绑定吗？将断开当前已绑定设备，下一台使用原连接码接入的电脑将重新锁定。')) return;
+  try {
+    const res = await api('POST', '/api/leases/et-unbind', { unit });
+    S.state = res.state; renderSidebar(); renderDetail(); toast('已重置单设备绑定');
+  } catch (e) { toast(e.message, true); }
+}
+async function doEtToggleLock(unit, nextLock) {
+  if (!confirm(nextLock ? '确定开启单设备锁定？仅允许绑定设备接入。' : '确定关闭单设备锁定？关闭后持码多台设备均可接入。')) return;
+  try {
+    const res = await api('POST', '/api/leases/et-lock', { unit, lock_device: nextLock });
+    S.state = res.state; renderSidebar(); renderDetail(); toast(nextLock ? '已开启单机锁' : '已关闭单机锁');
+  } catch (e) { toast(e.message, true); }
+}
+async function openBackupModal(unit) {
+  const row = (S.state.rows || []).find(r => r.unit === unit);
+  if (!row) return;
+  if (row.net_mode === 'tailscale') {
+    if (!confirm('不中断当前任务与原 Tailscale 连接，动态加绑 EasyTier 国内高速主通道（保留 Tailscale 自动兜底）？完成后将自动复制新版双通道连接码。')) return;
+    try {
+      toast('正在启动 EasyTier 通道并生成双通道连接码…');
+      const res = await api('POST', '/api/leases/attach-backup', { unit, backup_kind: 'easytier' });
+      S.state = res.state;
+      if (res.code) S.codeCache[unit] = res.code;
+      renderSidebar(); renderDetail();
+      if (res.code && res.code.token) await copyText(res.code.token, '已加绑 EasyTier 高速通道并复制新版双通道连接码！');
+      else toast('已加绑 EasyTier 高速通道');
+    } catch (e) { toast(e.message, true); }
+    return;
+  }
+  S.backupUnit = unit;
+  openModal('backupModal');
+  await refreshBackupPeers();
+}
+async function refreshBackupPeers() {
+  const sel = document.getElementById('bkTsPeer');
+  const hint = document.getElementById('bkPeerHint');
+  sel.innerHTML = '<option value="">正在读取 Tailscale 设备…</option>';
+  hint.textContent = '';
+  try {
+    const p = await api('GET', '/api/peers');
+    const row = (S.state.rows || []).find(r => r.unit === S.backupUnit) || {};
+    const obsTs = row.et_peer_ts_id || '';
+    const devs = p.devices || [];
+    if (!devs.length) {
+      sel.innerHTML = '<option value="">暂无可见 Tailscale 设备</option>';
+      hint.textContent = p.ts_error || '请先点击上方「去 Tailscale 分享本机」发给对方接受，再点刷新。';
+      return;
+    }
+    let bestIp = devs[0].ip;
+    sel.innerHTML = devs.map(d => {
+      const m = obsTs && d.id === obsTs;
+      if (m) bestIp = d.ip;
+      const lbl = (m ? '[✓ 已核验同机] ' : '') + (d.dropdown_label || `${d.display_name} · ${d.ip}`);
+      return `<option value="${esc(d.ip)}" data-id="${esc(d.id)}">${esc(lbl)}</option>`;
+    }).join('');
+    sel.value = bestIp;
+    const updHint = () => {
+      const opt = sel.options[sel.selectedIndex];
+      const pid = opt ? opt.getAttribute('data-id') : '';
+      if (obsTs && pid === obsTs) hint.textContent = '✓ 已通过 EasyTier 加密握手自动核验为同一台机器！';
+      else if (obsTs) hint.textContent = '⚠ 注意：所选 Tailscale 设备与 EasyTier 握手报告的设备不同，请核对。';
+      else hint.textContent = '对方若在连上 EasyTier 后才安装 Tailscale，先分享本机并刷新选中即可加绑（后续连入将自动补核验）。';
+    };
+    sel.onchange = updHint;
+    updHint();
+  } catch (e) {
+    sel.innerHTML = '<option value="">读取失败</option>';
+    hint.textContent = e.message;
+  }
+}
+document.getElementById('btnConfirmBackup').onclick = async () => {
+  const ip = document.getElementById('bkTsPeer').value;
+  if (!ip) return toast('请先选择一台 Tailscale 设备', true);
+  const unit = S.backupUnit;
+  try {
+    toast('正在挂载 Tailscale 备用通道并生成双通道连接码…');
+    const res = await api('POST', '/api/leases/attach-backup', { unit, backup_kind: 'tailscale', peer_ip: ip });
+    S.state = res.state;
+    if (res.code) S.codeCache[unit] = res.code;
+    closeModal('backupModal'); renderSidebar(); renderDetail();
+    if (res.code && res.code.token) await copyText(res.code.token, '已加绑 Tailscale 备用通道并复制新版双通道连接码！');
+    else toast('已加绑 Tailscale 备用通道');
+  } catch (e) { toast(e.message, true); }
+};
+async function doRevoke(unit, del) {
+  const tip = del ? '确定要彻底删除该授权记录及其在组机上创建的工作目录吗？此操作不可恢复。' : '确定提前撤销该授权？（对方写入的工作目录文件会被保留）';
+  if (!confirm(tip)) return;
+  try {
+    toast(del ? '正在收回并清理目录…' : '正在撤销授权…');
+    const res = await api('POST', '/api/leases/revoke', { unit, delete: del });
+    S.state = res.state;
+    if (del && S.selectedUnit === unit) S.selectedUnit = null;
+    renderSidebar(); renderContent(); toast(del ? '已清理目录并删除记录' : '授权已撤销');
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------- Files Tab ----------------
+function renderFiles() {
+  const c = document.getElementById('content');
+  const rows = S.state.rows || [];
+  if (!S.fileUnit && rows.length) S.fileUnit = S.selectedUnit || rows[0].unit;
+  const opts = rows.map(r => `<option value="${esc(r.unit)}" ${r.unit === S.fileUnit ? 'selected' : ''}>${esc(r.who)} · ${esc(r.host_label)} [${esc(r.state)}] (${esc(r.unit)})</option>`).join('');
+  let body = `<div class="card">
+    <div class="card-title"><span>授权工作目录审查与清理</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <select id="fUnitSel" style="flex:1;min-width:260px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface2)">${opts || '<option value="">暂无记录</option>'}</select>
+      <button class="btn btn-primary" id="btnScanFiles" ${rows.length ? '' : 'disabled'}>扫描目录与文件</button>
+    </div>
+  </div>`;
+
+  if (S.fileSummary) {
+    const sm = S.fileSummary;
+    const order = sm.disk_order || Object.keys(sm.disks || {});
+    const cards = order.map(did => {
+      const d = sm.disks[did] || {};
+      const stTxt = d.status === 'present' ? '存在文件' : (d.status === 'cleaned' ? '已清理' : (d.status === 'unused' ? '未登录未创建' : d.status));
+      return `<div class="kv">
+        <div class="kv-k">${esc(d.name || did)} (${esc(did)}) · ${esc(stTxt)}</div>
+        <div class="kv-v" style="margin-bottom:4px">${d.files || 0} 个文件 · ${fmtBytes(d.bytes || 0)}</div>
+        <div class="muted" style="margin-bottom:8px;word-break:break-all">${esc(d.path || '')}</div>
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <button class="btn btn-sm" onclick="filterFileDisk('${esc(did)}')">只看此目录</button>
+          ${d.token ? `<button class="btn btn-sm btn-danger" onclick="purgeFiles('${esc(sm.unit)}','${esc(d.token)}','${esc(did)}')">清理此目录</button>` : ''}
+        </div>
+      </div>`;
+    }).join('');
+    const pg = S.filePage || { rows: [], index: 0, count: 1, total: 0 };
+    body += `<div class="card">
+      <div class="card-title">
+        <span>目录统计（共 ${sm.total || 0} 项）</span>
+        <div style="display:flex;gap:8px">
+          <button class="btn btn-sm" onclick="filterFileDisk('')">查看全部</button>
+          ${sm.token ? `<button class="btn btn-sm btn-danger" onclick="purgeFiles('${esc(sm.unit)}','${esc(sm.token)}','')">一键清空全部目录</button>` : ''}
+        </div>
+      </div>
+      ${sm.reason ? `<div class="muted" style="color:var(--warn);margin-bottom:10px">${esc(sm.reason)}</div>` : ''}
+      <div class="kv-grid">${cards}</div>
+      <div style="margin-top:14px;overflow-x:auto">
+        <table class="tbl"><thead><tr><th>目录</th><th>相对路径</th><th>类型</th><th>大小</th><th>修改时间</th></tr></thead>
+        <tbody>${(pg.rows || []).map(r => `<tr><td>${esc(r[0])}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${fmtBytes(r[3])}</td><td>${esc(r[4])}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">当前过滤下无文件</td></tr>'}</tbody></table>
+      </div>
+      <div class="row-actions" style="justify-content:space-between">
+        <span class="muted">第 ${(pg.index || 0) + 1} / ${pg.count || 1} 页（共 ${pg.total || 0} 项）</span>
+        <div>
+          <button class="btn btn-sm" ${(pg.index || 0) <= 0 ? 'disabled' : ''} onclick="loadFilePage(${(pg.index || 0) - 1})">上一页</button>
+          <button class="btn btn-sm" ${(pg.index || 0) + 1 >= (pg.count || 1) ? 'disabled' : ''} onclick="loadFilePage(${(pg.index || 0) + 1})">下一页</button>
+        </div>
+      </div>
+    </div>`;
+  }
+  c.innerHTML = body;
+  const sel = document.getElementById('fUnitSel');
+  if (sel) sel.onchange = () => { S.fileUnit = sel.value; };
+  const btn = document.getElementById('btnScanFiles');
+  if (btn) btn.onclick = async () => {
+    if (!S.fileUnit) return;
+    try {
+      toast('正在扫描远端授权目录…');
+      const res = await api('POST', '/api/files/scan', { unit: S.fileUnit });
+      S.fileSummary = res.summary; S.filePage = res.page; S.fileDisk = '';
+      renderFiles();
+    } catch (e) { toast(e.message, true); }
+  };
+}
+async function filterFileDisk(disk) {
+  S.fileDisk = disk;
+  await loadFilePage(0);
+}
+async function loadFilePage(idx) {
+  try {
+    S.filePage = await api('POST', '/api/files/page', { unit: S.fileSummary.unit, index: idx, disk: S.fileDisk });
+    renderFiles();
+  } catch (e) { toast(e.message, true); }
+}
+async function purgeFiles(unit, token, disk) {
+  if (!confirm(`确定永久删除 ${disk || '全部授权目录'} 中的文件？不可恢复！`)) return;
+  try {
+    await api('POST', '/api/files/purge', { unit, token, disk });
+    toast('目录清理完成');
+    const res = await api('POST', '/api/files/scan', { unit });
+    S.fileSummary = res.summary; S.filePage = res.page; renderFiles();
+  } catch (e) { toast(e.message, true); }
+}
+
+// ---------------- Monitor Tab ----------------
+function buildTrendSvg(history) {
+  if (!history || history.length < 2) return `<div class="muted" style="padding:18px 0">等待采集 2 个以上样本后显示本地趋势曲线…</div>`;
+  const W = 720, H = 170, P = 28;
+  const gpuIds = [...new Set(history.flatMap(pt => (pt.gpus || []).map(g => g.i)))].sort((a,b) => a - b);
+  const colors = ['#2672e4','#10b981','#f59e0b','#8b5cf6','#ec4899','#06b6d4','#ef4444','#84cc16'];
+  const t0 = history[0].t, t1 = Math.max(t0 + 1, history[history.length - 1].t);
+  let paths = '';
+  gpuIds.forEach((gid, idx) => {
+    const pts = [];
+    history.forEach(pt => {
+      const g = (pt.gpus || []).find(x => x.i === gid);
+      if (!g) return;
+      const x = P + ((pt.t - t0) / (t1 - t0)) * (W - P * 2);
+      const y = H - P - (Math.max(0, Math.min(100, g.u)) / 100) * (H - P * 2);
+      pts.push(`${x.toFixed(1)},${y.toFixed(1)}`);
+    });
+    if (pts.length >= 2) {
+      paths += `<polyline fill="none" stroke="${colors[idx % colors.length]}" stroke-width="2.2" points="${pts.join(' ')}"/>`;
+    }
+  });
+  const legend = gpuIds.map((gid, i) => `<span style="display:inline-flex;align-items:center;gap:4px;margin-right:12px;font-size:12px"><i style="width:10px;height:10px;border-radius:2px;background:${colors[i % colors.length]};display:inline-block"></i>GPU ${gid}</span>`).join('');
+  return `<div style="margin-bottom:6px">${legend}<span class="muted">（算力利用率 %）</span></div>
+    <svg viewBox="0 0 ${W} ${H}" style="width:100%;max-height:190px;background:var(--surface2);border:1px solid var(--border);border-radius:10px">
+      <line x1="${P}" y1="${P}" x2="${W-P}" y2="${P}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <line x1="${P}" y1="${H/2}" x2="${W-P}" y2="${H/2}" stroke="var(--border)" stroke-dasharray="3 3"/>
+      <line x1="${P}" y1="${H-P}" x2="${W-P}" y2="${H-P}" stroke="var(--border)"/>
+      <text x="4" y="${P+4}" fill="var(--muted)" font-size="10">100%</text>
+      <text x="8" y="${H/2+4}" fill="var(--muted)" font-size="10">50%</text>
+      <text x="12" y="${H-P+4}" fill="var(--muted)" font-size="10">0%</text>
+      ${paths}
+    </svg>`;
+}
+
+function renderMonitor() {
+  const c = document.getElementById('content');
+  const sources = [];
+  (S.state.hosts || []).forEach(h => sources.push({ key: 'host:' + h.id, label: `[机主] ${h.label} (${h.id})` }));
+  ((S.borrower && S.borrower.links) || []).forEach(l => sources.push({ key: 'link:' + l.alias, label: `[借用] ${l.alias} (${l.hostname}:${l.port})` }));
+  if (!S.monSource && sources.length) S.monSource = sources[0].key;
+  const opts = sources.map(s => `<option value="${esc(s.key)}" ${s.key === S.monSource ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
+  const d = S.monData;
+
+  let body = `<div class="card">
+    <div class="card-title"><span>内置实时显卡监控（机主 / 借用人通用）</span></div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+      <select id="mSource" style="flex:1;min-width:220px;padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface2)">${opts || '<option value="">暂无可用主机或连接</option>'}</select>
+      <select id="mAuto" style="padding:8px;border:1px solid var(--border);border-radius:8px;background:var(--surface2)">
+        <option value="5" ${S.monAuto===5?'selected':''}>每 5 秒刷新</option>
+        <option value="10" ${S.monAuto===10?'selected':''}>每 10 秒刷新</option>
+        <option value="0" ${S.monAuto===0?'selected':''}>手动刷新</option>
+      </select>
+      <button class="btn btn-primary" id="btnPollMon" ${sources.length ? '' : 'disabled'}>立即采样</button>
+    </div>
+  </div>`;
+
+  if (d) {
+    const cards = (d.live || []).map(g => {
+      const mpct = g.mem_total ? Math.round(100 * g.mem_used / g.mem_total) : 0;
+      const users = (g.users || []).map(u => `${u.user} (${u.mem} MiB)`).join(' · ') || '当前空闲';
+      return `<div class="gpu-card">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <strong>GPU ${g.index} · ${esc(g.name)}</strong>
+          <span class="badge badge-muted">${g.temp}°C · ${g.power}W</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px"><span>算力利用率</span><strong>${g.util}%</strong></div>
+        <div class="bar-wrap"><div class="bar-fill ${g.util>=85?'bar-high':''}" style="width:${g.util}%"></div></div>
+        <div style="display:flex;justify-content:space-between;font-size:12.5px"><span>显存占用</span><strong>${g.mem_used} / ${g.mem_total} MiB (${mpct}%)</strong></div>
+        <div class="bar-wrap"><div class="bar-fill bar-mem ${mpct>=85?'bar-high':''}" style="width:${mpct}%"></div></div>
+        <div class="muted">占用：${esc(users)}</div>
+      </div>`;
+    }).join('');
+    body += `<div class="card"><div class="card-title"><span>实时状态</span><span class="muted">采样时间：${fmtTime(d.live_time)}</span></div><div class="gpu-grid">${cards || '<div class="muted">无显卡数据</div>'}</div></div>`;
+    body += `<div class="card"><div class="card-title"><span>本地历史趋势（最近 1 小时）</span></div>${buildTrendSvg(d.history)}</div>`;
+    if ((d.procs || []).length) {
+      body += `<div class="card"><div class="card-title"><span>显存占用进程</span></div>
+        <table class="tbl"><thead><tr><th>GPU</th><th>PID</th><th>用户</th><th>进程</th><th>显存</th></tr></thead>
+        <tbody>${d.procs.map(p => `<tr><td>GPU ${p.gpu}</td><td>${esc(p.pid)}</td><td>${esc(p.user)}</td><td>${esc(p.name)}</td><td>${p.mem} MiB</td></tr>`).join('')}</tbody></table></div>`;
+    }
+    if ((d.spaces || []).length) {
+      body += `<div class="card"><div class="card-title"><span>授权目录可用空间</span></div><div class="kv-grid">${d.spaces.map(s => `<div class="kv"><div class="kv-k">${esc(s.mount)}</div><div class="kv-v">可用 ${s.avail_gib} / ${s.total_gib} GiB (已用 ${s.used_pct}%)</div></div>`).join('')}</div></div>`;
+    }
+  }
+  c.innerHTML = body;
+  const sel = document.getElementById('mSource');
+  if (sel) sel.onchange = () => { S.monSource = sel.value; S.monData = null; pollMonitor(); };
+  const auto = document.getElementById('mAuto');
+  if (auto) auto.onchange = () => { S.monAuto = parseInt(auto.value, 10); resetMonitorTimer(); };
+  const btn = document.getElementById('btnPollMon');
+  if (btn) btn.onclick = () => pollMonitor();
+}
+async function pollMonitor() {
+  if (!S.monSource) return;
+  const [kind, ...rest] = S.monSource.split(':');
+  const target = rest.join(':');
+  try {
+    S.monData = await api('POST', '/api/monitor/live', { source_kind: kind, target, window_sec: S.monWindow });
+    if (S.tab === 'monitor') renderMonitor();
+  } catch (e) { if (S.tab === 'monitor') toast(e.message, true); }
+}
+function resetMonitorTimer() {
+  clearInterval(S.monTimer); S.monTimer = null;
+  if (S.tab === 'monitor' && S.monAuto > 0 && S.monSource) {
+    S.monTimer = setInterval(pollMonitor, S.monAuto * 1000);
+  }
+}
+
+// ---------------- Hosts Tab ----------------
+function renderHosts() {
+  const c = document.getElementById('content');
+  const hosts = S.state.hosts || [];
+  let html = `<div class="card">
+    <div class="card-title">
+      <span>已配置 GPU 主机（${hosts.length} 台）</span>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        ${S.state.local_host_supported ? `<button class="btn btn-primary btn-sm" onclick="quickProbeLocal()">+ 添加本机 Linux GPU 宿主</button>` : ''}
+        <button class="btn btn-sm" onclick="doScanSsh()">一键扫描 SSH</button>
+        <button class="btn btn-sm" onclick="openHostEditor(null)">手动添加主机</button>
+      </div>
+    </div>
+    ${hosts.length ? `<table class="tbl"><thead><tr><th>主机</th><th>模式</th><th>端口</th><th>共享卡池</th><th>状态</th><th>操作</th></tr></thead><tbody>
+      ${hosts.map(h => `<tr>
+        <td><strong>${esc(h.label)}</strong><div class="muted">${esc(h.id)} · ${esc(h.user)}@${esc(h.workspace_root)}</div></td>
+        <td><span class="badge ${h.transport==='local'?'badge-ok':'badge-accent'}">${h.transport==='local'?'本机直跑':'SSH:'+esc(h.ssh_host)}</span></td>
+        <td>${h.port}</td>
+        <td>${(h.enabled_gpus||[]).map(i=>'GPU '+i).join(', ')}<div class="muted">${esc(h.gpu_model || '')}</div></td>
+        <td>${h.active_count ? `<span class="badge badge-ok">${h.active_count} 条使用中</span>` : '<span class="muted">空闲</span>'}</td>
+        <td>
+          <button class="btn btn-sm" onclick="refreshHostGpus('${esc(h.id)}')">刷新显卡</button>
+          <button class="btn btn-sm" onclick="openHostEditorById('${esc(h.id)}')">编辑</button>
+          <button class="btn btn-sm btn-danger" onclick="deleteHost('${esc(h.id)}')">移除</button>
+        </td>
+      </tr>`).join('')}
+    </tbody></table>` : `<div class="muted">尚未配置主机。${S.state.local_host_supported ? '点上方「+ 添加本机 Linux GPU 宿主」可直接共享本机显卡，无需配置 SSH。' : '点「一键扫描 SSH」自动发现你的 Linux 服务器。'}</div>`}
+  </div>`;
+
+  if (S.scanResult) {
+    const ents = S.scanResult.entries || [];
+    html += `<div class="card">
+      <div class="card-title"><span>SSH 扫描结果（${ents.length} 条）</span><button class="btn btn-sm" onclick="S.scanResult=null;renderHosts()">收起</button></div>
+      <table class="tbl"><thead><tr><th>SSH 别名</th><th>目标地址</th><th>来源</th><th>操作</th></tr></thead><tbody>
+      ${ents.map((e, i) => `<tr>
+        <td><strong>${esc(e.ssh_host)}</strong></td>
+        <td>${esc(e.user || '')}${e.user?'@':''}${esc(e.hostname || '—')}:${esc(e.ssh_port || '22')}</td>
+        <td class="muted">${esc(e.source || '')}</td>
+        <td>${e.already_added ? '<span class="badge badge-muted">已添加</span>' : `<button class="btn btn-sm btn-primary" onclick="probeScanned(${i})">探测并添加</button>`}</td>
+      </tr>`).join('') || '<tr><td colspan="4" class="muted">未发现可导入的 SSH 主机</td></tr>'}
+      </tbody></table>
+    </div>`;
+  }
+  c.innerHTML = html;
+}
+async function quickProbeLocal() {
+  try {
+    toast('正在探测本机 Linux 显卡与环境…');
+    const h = await api('POST', '/api/hosts/probe-local', {});
+    openHostEditor(h);
+  } catch (e) { toast(e.message, true); }
+}
+async function doScanSsh() {
+  try {
+    toast('正在扫描本机 SSH 与编辑器配置…');
+    S.scanResult = await api('POST', '/api/hosts/scan', {});
+    renderHosts();
+  } catch (e) { toast(e.message, true); }
+}
+async function probeScanned(idx) {
+  const e = S.scanResult.entries[idx];
+  try {
+    let sshCfg = e.ssh_config || '';
+    if (e.needs_import) {
+      const imp = await api('POST', '/api/hosts/import-ssh', {
+        alias: e.ssh_host, hostname: e.hostname, port: parseInt(e.ssh_port || '22', 10),
+        user: e.user, identity_file: e.identity_file,
+      });
+      sshCfg = imp.ssh_config;
+    }
+    toast(`正在连接 ${e.ssh_host} 探测 GPU…`);
+    const h = await api('POST', '/api/hosts/probe', { ssh_host: e.ssh_host, ssh_config: sshCfg });
+    openHostEditor(h);
+  } catch (err) { toast(err.message, true); }
+}
+async function refreshHostGpus(id) {
+  try {
+    const res = await api('POST', '/api/hosts/refresh-gpus', { id });
+    S.state = res.state; renderSidebar(); renderHosts();
+    toast(`已刷新 ${id}：${res.gpu_count} 张 ${res.gpu_model || 'GPU'}`);
+  } catch (e) { toast(e.message, true); }
+}
+async function deleteHost(id) {
+  if (!confirm(`确定移除主机 ${id}？（不会删除远端文件）`)) return;
+  try {
+    const res = await api('POST', '/api/hosts/delete', { id });
+    S.state = res.state; renderSidebar(); renderHosts(); toast('已移除主机 ' + id);
+  } catch (e) { toast(e.message, true); }
+}
+
+function openHostEditorById(id) {
+  const h = (S.state.hosts || []).find(x => x.id === id);
+  if (h) openHostEditor(JSON.parse(JSON.stringify(h)));
+}
+function renderHostGpuPool(count, enabled, inv) {
+  const el = document.getElementById('hEnabledGpus');
+  const set = new Set((enabled || []).map(Number));
+  let html = '';
+  for (let i = 0; i < count; i++) {
+    const info = (inv || []).find(x => Number(x.index) === i);
+    const lbl = info ? `GPU ${i} · ${info.name}` : `GPU ${i}`;
+    html += `<label class="check-chip"><input type="checkbox" value="${i}" ${set.size ? (set.has(i) ? 'checked' : '') : 'checked'}> ${esc(lbl)}</label>`;
+  }
+  el.innerHTML = html;
+}
+function addExtraDirRow(ed = {}) {
+  const wrap = document.getElementById('hExtraList');
+  const div = document.createElement('div');
+  div.style.cssText = 'display:grid;grid-template-columns:130px 1fr auto auto;gap:6px;align-items:center';
+  div.innerHTML = `<input class="ed-name" placeholder="显示名如 Share" value="${esc(ed.name || ed.id || '')}" style="padding:7px;border:1px solid var(--border);border-radius:7px;background:var(--surface2)">
+    <input class="ed-path" placeholder="Linux 绝对路径如 /data/alice" value="${esc(ed.path || '')}" style="padding:7px;border:1px solid var(--border);border-radius:7px;background:var(--surface2)">
+    <label style="font-size:12px;white-space:nowrap"><input type="checkbox" class="ed-mount" ${ed.require_mount?'checked':''}> 独立挂载盘</label>
+    <button type="button" class="btn btn-sm btn-danger">删</button>`;
+  div.querySelector('button').onclick = () => div.remove();
+  wrap.appendChild(div);
+}
+function openHostEditor(h) {
+  const isNew = !h || !(S.state.hosts || []).some(x => x.id === h.id);
+  S.editingHost = h || { transport: S.state.local_host_supported ? 'local' : 'ssh', port: 24090, gpu_count: 1, enabled_gpus: [0], extra_dirs: [] };
+  document.getElementById('hostModalTitle').textContent = isNew ? '添加主机配置' : `编辑主机 · ${S.editingHost.id}`;
+  document.getElementById('hTransport').value = S.editingHost.transport || 'ssh';
+  document.getElementById('hId').value = S.editingHost.id || '';
+  document.getElementById('hSshHost').value = S.editingHost.ssh_host || '';
+  document.getElementById('hSshConfig').value = S.editingHost.ssh_config || '';
+  document.getElementById('hLabel').value = S.editingHost.label || '';
+  document.getElementById('hUser').value = S.editingHost.user || '';
+  document.getElementById('hHome').value = S.editingHost.home || '';
+  document.getElementById('hWorkspace').value = S.editingHost.workspace_root || S.editingHost.home || '';
+  document.getElementById('hPort').value = S.editingHost.port || 24090;
+  document.getElementById('hGpuCount').value = S.editingHost.gpu_count || 1;
+  document.getElementById('hGpuModel').value = S.editingHost.gpu_model || '';
+  document.getElementById('hDefAlias').value = S.editingHost.default_ssh_alias || '';
+  document.getElementById('hMonitorDir').value = S.editingHost.monitor_dir || '';
+  document.getElementById('hWarnings').textContent = (S.editingHost.warnings || []).length ? ('环境提醒：' + S.editingHost.warnings.join('；')) : '';
+  document.getElementById('hSshRow').style.display = (S.editingHost.transport === 'local') ? 'none' : 'grid';
+  renderHostGpuPool(S.editingHost.gpu_count || 1, S.editingHost.enabled_gpus, S.editingHost.gpu_inventory);
+  document.getElementById('hExtraList').innerHTML = '';
+  (S.editingHost.extra_dirs || []).forEach(addExtraDirRow);
+  openModal('hostModal');
+}
+document.getElementById('hTransport').onchange = e => {
+  document.getElementById('hSshRow').style.display = e.target.value === 'local' ? 'none' : 'grid';
+};
+document.getElementById('hGpuCount').onchange = e => {
+  const n = Math.max(1, Math.min(16, parseInt(e.target.value || '1', 10)));
+  renderHostGpuPool(n, null, S.editingHost ? S.editingHost.gpu_inventory : []);
+};
+document.getElementById('btnAddExtraRow').onclick = () => addExtraDirRow();
+document.getElementById('btnSaveHost').onclick = async () => {
+  const enabled = [...document.querySelectorAll('#hEnabledGpus input:checked')].map(x => parseInt(x.value, 10));
+  const extras = [...document.querySelectorAll('#hExtraList > div')].map(row => ({
+    name: row.querySelector('.ed-name').value.trim(),
+    path: row.querySelector('.ed-path').value.trim(),
+    require_mount: row.querySelector('.ed-mount').checked,
+  })).filter(x => x.path);
+  const host = {
+    ...(S.editingHost || {}),
+    transport: document.getElementById('hTransport').value,
+    id: document.getElementById('hId').value.trim(),
+    ssh_host: document.getElementById('hSshHost').value.trim() || 'local',
+    ssh_config: document.getElementById('hSshConfig').value.trim(),
+    label: document.getElementById('hLabel').value.trim(),
+    user: document.getElementById('hUser').value.trim(),
+    home: document.getElementById('hHome').value.trim(),
+    workspace_root: document.getElementById('hWorkspace').value.trim(),
+    port: parseInt(document.getElementById('hPort').value, 10),
+    gpu_count: parseInt(document.getElementById('hGpuCount').value, 10),
+    gpu_model: document.getElementById('hGpuModel').value.trim(),
+    default_ssh_alias: document.getElementById('hDefAlias').value.trim(),
+    monitor_dir: document.getElementById('hMonitorDir').value.trim(),
+    enabled_gpus: enabled,
+    extra_dirs: extras,
+  };
+  try {
+    const res = await api('POST', '/api/hosts/save', { host });
+    S.state = res.state; closeModal('hostModal'); renderSidebar(); renderHosts();
+    toast('已保存主机 ' + res.id);
+  } catch (e) { toast(e.message, true); }
+};
+
+// ---------------- Borrower Tab ----------------
+function renderBorrower() {
+  const c = document.getElementById('content');
+  const b = S.borrower || { links: [] };
+  const etInfo = b.easytier || {};
+  const etBadge = etInfo.ready
+    ? `<span class="badge badge-ok">EasyTier 免装就绪</span>`
+    : `<span class="badge badge-accent">EasyTier 按需自动下载</span>`;
+  const tsBadge = b.tailscale_ok
+    ? `<span class="badge badge-ok">Tailscale 在线 · ${esc(b.tailscale_ip)}</span>`
+    : `<span class="badge badge-warn">Tailscale 未连接（EasyTier/局域网免装）</span>`;
+  c.innerHTML = `<div class="card">
+    <div class="card-title"><span>一键导入加密连接码（支持 Windows / Linux 互连）</span><span style="display:flex;gap:6px;flex-wrap:wrap">${etBadge}${tsBadge}</span></div>
+    <div class="field">
+      <label>粘贴机主发来的加密连接码（GPU-KEY-V1:...，可直接粘整段聊天消息）</label>
+      <textarea id="bCodeInput" rows="3" placeholder="GPU-KEY-V1:RTX4090:..."></textarea>
+    </div>
+    <div class="form-grid">
+      <div class="field"><label>自定义 SSH 别名（留空自动生成）</label><input id="bAliasInput" placeholder="例如 gpu-4090"></div>
+      <div class="field" style="justify-content:flex-end"><div class="row-actions" style="margin-top:0">
+        <button class="btn" id="btnPeekCode">解析预览</button>
+        <button class="btn btn-primary" id="btnImportCode">一键导入到 ~/.ssh/config</button>
+      </div></div>
+    </div>
+    <div id="bPeekBox" class="muted"></div>
+  </div>
+  <div class="card">
+    <div class="card-title"><span>已导入的 GPU 连接（${(b.links || []).length} 条）</span><button class="btn btn-sm" onclick="loadBorrower()">刷新</button></div>
+    <table class="tbl"><thead><tr><th>SSH 别名</th><th>连接目标</th><th>模式</th><th>操作</th></tr></thead><tbody>
+      ${(b.links || []).map(l => {
+        const isEt = l.net_mode === 'easytier';
+        const etSt = (isEt && l.et_status) ? l.et_status : null;
+        const badge = isEt
+          ? `<span class="badge badge-accent">${l.has_ts_fallback ? 'EasyTier+TS备用' : ('EasyTier·' + (l.et_lock === false ? '不限机' : '锁单机'))}</span>${etSt ? `<div class="muted" style="font-size:11px;margin-top:3px">${esc(etSt.label || '')}</div>` : ''}`
+          : `<span class="badge badge-accent">${l.net_mode === 'lan' ? '局域网直连' : 'Tailscale'}</span>`;
+        return `<tr>
+        <td><strong>${esc(l.alias)}</strong></td>
+        <td>${esc(l.user)}@${esc(l.hostname)}:${esc(l.port)}</td>
+        <td>${badge}</td>
+        <td>
+          <button class="btn btn-sm btn-primary" onclick="copyText('ssh ${esc(l.alias)}', '已复制 ssh 命令')">复制 ssh 命令</button>
+          <button class="btn btn-sm" onclick="testLink('${esc(l.alias)}')">测试连接</button>
+          ${isEt && etSt && etSt.running ? `<button class="btn btn-sm" onclick="stopTunnel('${esc(l.alias)}')">停隧道</button>` : ''}
+          <button class="btn btn-sm btn-danger" onclick="removeLink('${esc(l.alias)}')">删除</button>
+        </td>
+      </tr>`;
+      }).join('') || '<tr><td colspan="4" class="muted">暂无已导入连接，粘贴上方连接码即可一键添加。</td></tr>'}
+    </tbody></table>
+    <div id="bTestResult" style="margin-top:12px"></div>
+  </div>`;
+  document.getElementById('btnPeekCode').onclick = async () => {
+    try {
+      const pk = await api('POST', '/api/borrower/peek', { code: document.getElementById('bCodeInput').value });
+      if (!document.getElementById('bAliasInput').value.trim()) document.getElementById('bAliasInput').value = pk.suggested_alias;
+      const nmTxt = pk.net_mode === 'easytier'
+        ? (pk.has_ts_fallback ? `EasyTier 主通道 + Tailscale 自动备用（${pk.et_lock ? '锁单机' : '不限机'}）` : `EasyTier 免装直通（${pk.et_lock ? '首次连上锁单机' : '不限设备'}）`)
+        : (pk.net_mode === 'lan' ? '局域网直连' : 'Tailscale');
+      document.getElementById('bPeekBox').innerHTML = `校验通过：<strong>${esc(pk.tag)} (#${esc(pk.short4)})</strong> · ${esc(pk.user)}@${esc(pk.hostname)}:${pk.port} · ${nmTxt}`;
+    } catch (e) { toast(e.message, true); }
+  };
+  document.getElementById('btnImportCode').onclick = async () => {
+    try {
+      const res = await api('POST', '/api/borrower/import', {
+        code: document.getElementById('bCodeInput').value,
+        alias: document.getElementById('bAliasInput').value.trim(),
+      });
+      await loadBorrower();
+      toast(`导入成功！现在可在终端或 VS Code Remote-SSH 直接连接：ssh ${res.alias}`);
+    } catch (e) { toast(e.message, true); }
+  };
+}
+async function loadBorrower() {
+  try { S.borrower = await api('GET', '/api/borrower/status'); if (S.tab === 'borrower') renderBorrower(); }
+  catch (e) { toast(e.message, true); }
+}
+async function testLink(alias) {
+  const box = document.getElementById('bTestResult');
+  if (box) box.innerHTML = `<div class="muted">正在测试 ${esc(alias)}…</div>`;
+  try {
+    const res = await api('POST', '/api/borrower/test', { alias });
+    const etLine = (res.et_status && res.et_status.label) ? `<br>EasyTier 通道：${esc(res.et_status.label)}` : '';
+    if (res.links && S.borrower) { S.borrower.links = res.links; renderBorrower(); }
+    const box2 = document.getElementById('bTestResult');
+    if (box2) box2.innerHTML = `<div class="kv"><div class="kv-k" style="color:var(--ok)">连接 ${esc(alias)} 测试通过</div>
+      <div class="kv-v">${(res.gpus||[]).map(g=>'GPU: '+esc(g)).join('<br>')}${(res.spaces||[]).length ? '<br>' + res.spaces.map(esc).join('<br>') : ''}${etLine}</div></div>`;
+  } catch (e) {
+    if (box) box.innerHTML = `<div class="kv" style="border-color:var(--danger)"><div class="kv-k" style="color:var(--danger)">测试失败</div><div class="kv-v">${esc(e.message)}</div></div>`;
+  }
+}
+async function stopTunnel(alias) {
+  try { await api('POST', '/api/borrower/stop-tunnel', { alias }); await loadBorrower(); toast('已停止隧道 ' + alias); }
+  catch (e) { toast(e.message, true); }
+}
+async function removeLink(alias) {
+  if (!confirm(`确定删除已导入连接 ${alias} 及其密钥？`)) return;
+  try { await api('POST', '/api/borrower/remove', { alias }); await loadBorrower(); toast('已移除 ' + alias); }
+  catch (e) { toast(e.message, true); }
+}
+
+// ---------------- Tutorial Tab ----------------
+function renderTutorial() {
+  document.getElementById('content').innerHTML = `<div class="card">
+    <div class="card-title"><span>快速上手（默认 EasyTier 免装直通，不用 Tailscale 跳过第 0 步）</span></div>
+    <div class="kv-grid">
+      <div class="kv"><div class="kv-k">借用人 · 1 步连卡</div><div class="kv-v" style="font-weight:400;line-height:1.65">1. 打开「我要连卡」粘贴机主发来的连接码（<code>GPU-KEY-V1:...</code>），点一键导入<br>2. 终端运行 <code>ssh &lt;别名&gt;</code> 或 VS Code Remote-SSH 直连<br><span class="muted">EasyTier / 局域网免装任何组网软件；仅机主发来 Tailscale 链接时首次需先接受分享</span></div></div>
+      <div class="kv"><div class="kv-k">机主 · 2 步借卡（推荐 ⭐ EasyTier）</div><div class="kv-v" style="font-weight:400;line-height:1.65">1. 「主机管理」添加本机或扫描 SSH 服务器并探测显卡<br>2. 点「+ 新建授权」→ 选 EasyTier（免装、4 节点热备、默认锁单机）→ 选卡开通并复制连接码发给对方</div></div>
+      <div class="kv"><div class="kv-k">可选 · 第 0 步 Tailscale &amp; 动态双通道</div><div class="kv-v" style="font-weight:400;line-height:1.65">• 不用 Tailscale 直接跳过。<br>• 若需事前锁单机或作为备用容灾，双方装 Tailscale 并点 Share machine 互相可见。<br>• 使用中随时可点「+ 备用通道」不断任务在 EasyTier ↔ Tailscale 间动态互备（先连 EasyTier 后再装 Tailscale 同样支持）。</div></div>
+    </div>
+  </div>
+  <div class="card">
+    <div class="card-title"><span>纯命令行 CLI 速查（Linux / Windows 通用）</span></div>
+    <pre class="cli"># 1. 借用人 1 步连卡
+gpu-share import "GPU-KEY-V1:..." --test
+gpu-share links
+
+# 2. 机主 2 步借卡
+gpu-share host add-local               # [Linux] 添加本机 GPU 宿主（或 gpu-share host scan 扫 SSH）
+gpu-share grant --host mygpu --gpus 0 --easytier --minutes 120 --who 张三
+
+# 3. 进阶控制（加卡去卡 / 动态备用通道 / 监控）
+gpu-share backup gpu-lease-xxxx --peer 100.x.x.x   # EasyTier 授权不断任务加绑 Tailscale 备用
+gpu-share backup gpu-lease-xxxx --easytier         # Tailscale 授权不断任务加绑 EasyTier 加速
+gpu-share gpus gpu-lease-xxxx 0,1                  # 动态加卡 / 去卡
+gpu-share revoke gpu-lease-xxxx                    # 提前撤销（保留目录；加 --purge 连目录全删）
+gpu-share monitor --host mygpu --watch 3           # 实时显卡监控（借用人用 --link &lt;别名&gt;）</pre>
+  </div>`;
+}
+
+// ---------------- Grant Modal ----------------
+async function openGrantModal(reopenUnit = null) {
+  const hosts = (S.state && S.state.hosts) || [];
+  if (!hosts.length) {
+    toast('请先在「主机管理」添加至少一台主机', true);
+    switchTab('hosts'); return;
+  }
+  S.grantSource = reopenUnit;
+  const reopenRow = reopenUnit ? S.state.rows.find(r => r.unit === reopenUnit) : null;
+  document.getElementById('grantModalTitle').textContent = reopenRow ? `重新开通 · ${reopenRow.who}` : '新建 GPU 授权';
+  const hSel = document.getElementById('gHost');
+  hSel.innerHTML = hosts.map(h => `<option value="${esc(h.id)}" ${reopenRow && reopenRow.target===h.id?'selected':''}>${esc(h.label)} (${h.transport==='local'?'本机':'SSH'} · ${h.gpu_count} 卡)</option>`).join('');
+  hSel.disabled = !!reopenRow;
+  populateHostGrantOptions(reopenRow);
+  document.getElementById('gRole').value = reopenRow ? reopenRow.role : '外借';
+  document.getElementById('gWho').value = reopenRow ? reopenRow.who : '';
+  document.getElementById('gPurpose').value = reopenRow ? reopenRow.purpose : '';
+  document.getElementById('gMinutes').value = (reopenRow && reopenRow.minutes) ? reopenRow.minutes : 120;
+  document.getElementById('gUnlimited').checked = !!(reopenRow && reopenRow.expires == null);
+  document.getElementById('gMinutes').disabled = document.getElementById('gUnlimited').checked;
+  document.getElementById('gEtLock').checked = reopenRow ? (reopenRow.et_lock_device !== false) : true;
+  document.getElementById('gEtLock').disabled = !!reopenRow;
+  document.getElementById('gNetModeField').style.display = reopenRow ? 'none' : 'flex';
+  document.getElementById('gReopenNote').style.display = reopenRow ? 'block' : 'none';
+  openModal('grantModal');
+  if (reopenRow) {
+    S.grantNet = reopenRow.net_mode || 'tailscale';
+    document.getElementById('gEtSection').style.display = 'none';
+    document.getElementById('gTsSection').style.display = 'none';
+    document.getElementById('gLanSection').style.display = 'none';
+  } else {
+    await Promise.all([refreshEasyTierUI(false), refreshPeersUI('')]);
+    setGrantNetMode('easytier');
+  }
+}
+function populateHostGrantOptions(reopenRow = null) {
+  const hid = document.getElementById('gHost').value;
+  const host = (S.state.hosts || []).find(h => h.id === hid);
+  if (!host) return;
+  const prevGpus = new Set(reopenRow ? String(reopenRow.gpus || '0').split(',').map(Number) : [host.enabled_gpus[0] ?? 0]);
+  document.getElementById('gGpus').innerHTML = (host.enabled_gpus || []).map(i => {
+    const inv = (host.gpu_inventory || []).find(x => Number(x.index) === i);
+    const lbl = inv ? `GPU ${i} · ${inv.name}` : `GPU ${i}`;
+    return `<label class="check-chip"><input type="checkbox" value="${i}" ${prevGpus.has(i)?'checked':''}> ${esc(lbl)}</label>`;
+  }).join('');
+  const extras = host.extra_dirs || [];
+  const wrap = document.getElementById('gExtraWrap');
+  wrap.style.display = extras.length ? 'flex' : 'none';
+  const prevEx = new Set((reopenRow && reopenRow.extra_dirs || []).map(e => e.id));
+  document.getElementById('gExtras').innerHTML = extras.map(e =>
+    `<label class="check-chip"><input type="checkbox" value="${esc(e.id)}" ${prevEx.has(e.id)?'checked':''}> ${esc(e.name)} (${esc(e.path)})</label>`
+  ).join('');
+}
+function setGrantNetMode(mode) {
+  S.grantNet = mode;
+  document.querySelectorAll('#gNetMode .pill').forEach(p => p.classList.toggle('active', p.dataset.net === mode));
+  document.getElementById('gEtSection').style.display = mode === 'easytier' ? 'block' : 'none';
+  document.getElementById('gTsSection').style.display = mode === 'tailscale' ? 'block' : 'none';
+  document.getElementById('gLanSection').style.display = mode === 'lan' ? 'block' : 'none';
+  if (mode === 'easytier') updateEtHintUI();
+}
+function updateEtHintUI() {
+  const locked = document.getElementById('gEtLock').checked;
+  const st = (S.easytier && S.easytier.status) || {};
+  const ready = st.ready ? '✓ EasyTier 引擎已就绪' : '⚡ 首次开通将自动下载 EasyTier 引擎';
+  document.getElementById('gEtHint').textContent = ready + ' · ' + (locked
+    ? '已开启单机锁：借用人首次连上自动绑定其电脑，他机使用同码将被拦截。'
+    : '已关闭单机锁：持有该连接码的多台电脑均可接入。');
+}
+async function refreshEasyTierUI(refresh = false) {
+  try {
+    S.easytier = await api('GET', '/api/easytier' + (refresh ? '?refresh=1' : ''));
+    const sel = document.getElementById('gEtRelay');
+    const pref = (S.easytier.status && S.easytier.status.preferred_relay) || 'auto';
+    const relays = S.easytier.relays || [];
+    const opts = [`<option value="auto" ${pref==='auto'?'selected':''}>自动选最快国内公益节点（推荐 · 优先 P2P 直连）</option>`];
+    relays.forEach(r => {
+      const tag = r.source === 'custom' ? '[自定义]' : (r.ok && r.latency_ms != null ? `[${r.latency_ms}ms]` : (r.ok ? '[可用]' : '[不可达]'));
+      opts.push(`<option value="${esc(r.url)}" ${pref===r.url?'selected':''}>${esc(tag)} ${esc(r.label)} · ${esc(r.url)}</option>`);
+    });
+    sel.innerHTML = opts.join('');
+    updateEtHintUI();
+  } catch (e) { toast(e.message, true); }
+}
+async function refreshPeersUI(selectIp = '') {
+  try {
+    S.peers = await api('GET', '/api/peers');
+    const pSel = document.getElementById('gPeer');
+    const devs = S.peers.devices || [];
+    pSel.innerHTML = devs.length
+      ? devs.map(d => `<option value="${esc(d.ip)}" data-id="${esc(d.id)}" ${d.ip===selectIp?'selected':''}>${esc(d.dropdown_label)}</option>`).join('')
+      : `<option value="">${esc(S.peers.ts_error || '未发现 Tailscale 设备（可切换局域网直连）')}</option>`;
+    updatePeerDetail();
+    const lSel = document.getElementById('gLanBind');
+    const lans = S.peers.lans || [];
+    lSel.innerHTML = lans.length
+      ? lans.map(l => `<option value="${esc(l.ip)}">${esc(l.ip)} · ${esc(l.name)}</option>`).join('')
+      : '<option value="">未检测到私有局域网 IP</option>';
+  } catch (e) { toast(e.message, true); }
+}
+function updatePeerDetail() {
+  const ip = document.getElementById('gPeer').value;
+  const dev = ((S.peers && S.peers.devices) || []).find(d => d.ip === ip);
+  document.getElementById('gPeerDetail').textContent = dev ? dev.detail_line : '';
+  if (dev && !S.grantSource) {
+    document.getElementById('gRole').value = dev.is_self ? '自用' : '外借';
+    if (!document.getElementById('gWho').value.trim() && dev.suggested_who) {
+      document.getElementById('gWho').value = dev.suggested_who;
+    }
+  }
+}
+
+document.getElementById('gHost').onchange = () => populateHostGrantOptions();
+document.querySelectorAll('#gNetMode .pill').forEach(p => p.onclick = () => setGrantNetMode(p.dataset.net));
+document.getElementById('gPeer').onchange = updatePeerDetail;
+document.getElementById('gUnlimited').onchange = e => { document.getElementById('gMinutes').disabled = e.target.checked; };
+document.getElementById('gEtLock').onchange = updateEtHintUI;
+document.getElementById('btnRefreshEtRelays').onclick = () => refreshEasyTierUI(true);
+document.getElementById('btnSetCustomRelay').onclick = async () => {
+  const cur = (S.easytier && S.easytier.status && S.easytier.status.custom_relay) || '';
+  const ans = prompt('输入自定义 EasyTier 中转地址（如 tcp://你的IP:11010；留空恢复自动选公益节点）：', cur);
+  if (ans === null) return;
+  try {
+    const res = await api('POST', '/api/easytier/config', { custom_relay: ans.trim(), preferred_relay: ans.trim() || 'auto' });
+    S.easytier = { status: res.status, relays: res.relays };
+    await refreshEasyTierUI(false);
+    toast(ans.trim() ? '已保存并测速自定义中转节点' : '已恢复自动选国内公益节点');
+  } catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnRefreshPeers').onclick = () => refreshPeersUI(document.getElementById('gPeer').value);
+document.getElementById('btnRenamePeer').onclick = async () => {
+  const opt = document.getElementById('gPeer').selectedOptions[0];
+  const pid = opt && opt.dataset.id;
+  if (!pid) return toast('请先选择一台 Tailscale 设备', true);
+  const dev = (S.peers.devices || []).find(d => d.id === pid);
+  const ans = prompt('为该设备设置便携备注别名（留空清除）：', (dev && dev.alias) || '');
+  if (ans === null) return;
+  try {
+    const res = await api('POST', '/api/peers/alias', { peer_id: pid, alias: ans.trim() });
+    S.peers = { devices: res.devices, ts_error: res.ts_error, lans: res.lans };
+    S.state = res.state;
+    await refreshPeersUI(dev ? dev.ip : '');
+    renderSidebar();
+    toast(ans.trim() ? '已保存设备别名' : '已清除设备别名');
+  } catch (e) { toast(e.message, true); }
+};
+document.getElementById('btnSubmitGrant').onclick = async () => {
+  const btn = document.getElementById('btnSubmitGrant');
+  const gpus = [...document.querySelectorAll('#gGpus input:checked')].map(x => x.value).join(',');
+  if (!gpus) return toast('请至少选择一张显卡', true);
+  const extraIds = [...document.querySelectorAll('#gExtras input:checked')].map(x => x.value);
+  const isUnlim = document.getElementById('gUnlimited').checked;
+  const minsVal = isUnlim ? 0 : parseInt(document.getElementById('gMinutes').value, 10);
+  if (!isUnlim && (isNaN(minsVal) || minsVal < 1 || minsVal > 525600)) return toast('有效期必须为 1 至 525600 之间的整数分钟', true);
+  const payload = {
+    target: document.getElementById('gHost').value,
+    gpus,
+    net_mode: S.grantNet,
+    peer_ip: S.grantNet === 'lan' ? document.getElementById('gLanPeer').value.trim() : (S.grantNet === 'tailscale' ? document.getElementById('gPeer').value : ''),
+    lan_bind: S.grantNet === 'lan' ? document.getElementById('gLanBind').value : '',
+    et_lock_device: document.getElementById('gEtLock').checked,
+    et_relay: S.grantNet === 'easytier' ? document.getElementById('gEtRelay').value : '',
+    role: document.getElementById('gRole').value,
+    who: document.getElementById('gWho').value.trim(),
+    purpose: document.getElementById('gPurpose').value.trim(),
+    unlimited: isUnlim,
+    minutes: minsVal,
+    memory: parseInt(document.getElementById('gMem').value, 10),
+    cpu: parseInt(document.getElementById('gCpu').value, 10),
+    extra_dir_ids: extraIds,
+    source: S.grantSource,
+    wait_live: true,
+  };
+  btn.disabled = true; btn.textContent = '正在开通沙箱…';
+  try {
+    const res = await api('POST', '/api/leases/grant', payload);
+    S.state = res.state;
+    S.selectedUnit = res.unit;
+    if (res.code) S.codeCache[res.unit] = res.code;
+    closeModal('grantModal');
+    switchTab('detail');
+    if (res.code && res.code.token) {
+      await copyText(res.code.token, '授权已开通，加密连接码已自动复制到剪贴板！');
+    } else { toast('授权已开通！'); }
+  } catch (e) { toast(e.message, true); }
+  finally { btn.disabled = false; btn.textContent = '立即开通并生成连接码'; }
+};
+
+// ---------------- Navigation & Polling ----------------
+function switchTab(tab) {
+  S.tab = tab; syncTabs(); renderContent();
+  if (tab === 'borrower') loadBorrower();
+  if (tab === 'monitor') { loadBorrower().then(() => { renderMonitor(); pollMonitor(); resetMonitorTimer(); }); }
+  else { clearInterval(S.monTimer); S.monTimer = null; }
+}
+document.querySelectorAll('#navTabs .tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+document.querySelectorAll('.sidebar .pill').forEach(p => p.onclick = () => {
+  S.filter = p.dataset.filter;
+  document.querySelectorAll('.sidebar .pill').forEach(x => x.classList.toggle('active', x === p));
+  renderSidebar();
+});
+document.getElementById('searchInput').oninput = e => { S.search = e.target.value; renderSidebar(); };
+document.getElementById('btnNewGrant').onclick = () => openGrantModal(null);
+document.getElementById('btnCheckUpdate').onclick = async () => {
+  try {
+    toast('正在检查 GitHub 最新版本…');
+    const u = await api('GET', '/api/update');
+    if (u.has_update) {
+      if (confirm(`发现新版本 v${u.latest}（当前 v${u.current}）\n${u.message || ''}\n\n是否打开发布页下载？`)) {
+        window.open(u.release_url, '_blank');
+      }
+    } else { toast(`当前已是最新版本 v${u.current}`); }
+  } catch (e) { toast(e.message, true); }
+};
+
+async function refreshState() {
+  try {
+    const next = await api('GET', '/api/state');
+    const sig = JSON.stringify([next.rows, next.hosts, next.busy]);
+    const changed = sig !== S._lastSig;
+    S._lastSig = sig;
+    S.state = next;
+    if (changed) {
+      renderSidebar();
+      if (S.tab === 'detail' || S.tab === 'hosts') renderContent();
+    }
+  } catch {}
+}
+setInterval(() => {
+  const el = document.getElementById('liveCountdown');
+  if (el && S.state && S.selectedUnit) {
+    const row = S.state.rows.find(r => r.unit === S.selectedUnit);
+    if (row) el.textContent = fmtRemain(row);
+  }
+}, 1000);
+setInterval(refreshState, 4000);
+(async function boot() {
+  await refreshState();
+  await loadBorrower();
+  renderContent();
+})();
+</script>
+</body>
+</html>

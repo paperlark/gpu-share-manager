@@ -1,0 +1,181 @@
+<UserControl xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <!--styles-->
+ <ScrollViewer Name="TutScroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Background="{DynamicResource Surface}">
+  <StackPanel Margin="30,4,30,26">
+   <!-- Header -->
+   <DockPanel Margin="0,0,0,12">
+    <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+     <Button Name="TReplayOnboard" Height="32" Padding="11,0" Margin="0,0,8,0" Content="新手弹窗"/>
+     <Button Name="TCopyBorrowerImg" Style="{StaticResource primary}" Height="32" Padding="12,0" Margin="0,0,8,0" ToolTip="复制高清「借用人 1 步连卡引导图」到剪贴板，微信 / QQ 直接粘贴" Content="复制借用人引导图"/>
+     <Button Name="TSaveBorrowerImg" Height="32" Padding="10,0" Margin="0,0,8,0" Content="保存图片"/>
+     <Button Name="TCopyBorrowerText" Height="32" Padding="10,0" Margin="0,0,8,0" Content="复制文案"/>
+     <Button Name="TOpenGitHub" Height="32" Padding="10,0" Foreground="{DynamicResource Link}" Content="GitHub 主页 ↗"/>
+    </WrapPanel>
+    <StackPanel Margin="0,0,12,0">
+     <TextBlock Text="使用教程" FontSize="19" FontWeight="SemiBold"/>
+     <TextBlock Style="{StaticResource soft}" Margin="0,3,0,0" Text="借用人 1 步连卡，机主 2 步借卡；默认 EasyTier 免装直通，其余功能可自由探索。"/>
+    </StackPanel>
+   </DockPanel>
+
+   <!-- Live Spotlight Launcher -->
+   <Border Background="{DynamicResource Soft}" BorderBrush="{DynamicResource SelectedEdge}" BorderThickness="1" CornerRadius="10" Padding="14,9" Margin="0,0,0,14">
+    <DockPanel>
+     <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+      <Button Name="TTourProvider" Style="{StaticResource primary}" Height="30" Padding="11,0" Margin="0,0,8,0" Content="机主 3 步带看"/>
+      <Button Name="TTourBorrower" Height="30" Padding="11,0" Margin="0,0,8,0" Content="借用人 2 步带看"/>
+      <Button Name="TTourSelf" Height="30" Padding="11,0" Content="自用 3 步带看"/>
+     </WrapPanel>
+     <TextBlock Text="实景高亮带看（直接跳到对应界面聚焦核心按钮）：" FontWeight="SemiBold" FontSize="13.5" Foreground="{DynamicResource Ink}" VerticalAlignment="Center"/>
+    </DockPanel>
+   </Border>
+
+   <!-- Role Switcher -->
+   <Border Background="{DynamicResource Group}" CornerRadius="10" Padding="4" Margin="0,0,0,14">
+    <UniformGrid Rows="1">
+     <RadioButton Name="TRoleProvider" GroupName="TutRole" IsChecked="True" Height="35" Content="我是机主（2 步）"/>
+     <RadioButton Name="TRoleBorrower" GroupName="TutRole" Height="35" Content="我是借用人（1 步）"/>
+     <RadioButton Name="TRoleSelf" GroupName="TutRole" Height="35" Content="本人自用"/>
+     <RadioButton Name="TRoleFaq" GroupName="TutRole" Height="35" Content="常见问题"/>
+    </UniformGrid>
+   </Border>
+
+   <!-- 1. PROVIDER -->
+   <StackPanel Name="TPanelProvider">
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,13" Margin="0,0,0,11">
+     <DockPanel>
+      <Button Name="TGoHosts" DockPanel.Dock="Right" Height="30" Padding="11,0" Content="去主机管理 →"/>
+      <StackPanel Margin="0,0,12,0">
+       <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+        <Border Background="{DynamicResource Primary}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 1 步" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/></Border>
+        <TextBlock Text="导入 GPU 服务器" FontSize="15" FontWeight="SemiBold"/>
+       </StackPanel>
+       <TextBlock Foreground="{DynamicResource Body}" FontSize="13" TextWrapping="Wrap" Text="在「主机管理」点「一键扫描 SSH」→ 选服务器点「探测显卡并添加」即可。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource SelectedEdge}" BorderThickness="1.5" CornerRadius="11" Padding="16,13" Margin="0,0,0,11">
+     <DockPanel>
+      <Button Name="TGoCreate" Style="{StaticResource primary}" DockPanel.Dock="Right" Height="30" Padding="11,0" Content="去新建授权 →"/>
+      <StackPanel Margin="0,0,12,0">
+       <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+        <Border Background="{DynamicResource Primary}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 2 步" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/></Border>
+        <TextBlock Text="新建授权并发送连接码（推荐 EasyTier）" FontSize="15" FontWeight="SemiBold"/>
+       </StackPanel>
+       <TextBlock Foreground="{DynamicResource Body}" FontSize="13" TextWrapping="Wrap" Text="点右上角「新建授权」→ 默认选 EasyTier 跨网（免注册、对方免装软件、4 节点自动热备、首次连上自动锁单机）→ 勾显卡与时长点「确认开通」即自动复制连接码，微信/QQ 发给对方即完事！同校园网也可切「局域网直连」。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+
+    <Border Background="{DynamicResource Soft}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12" Margin="0,0,0,10">
+     <DockPanel>
+      <WrapPanel DockPanel.Dock="Right" VerticalAlignment="Center">
+       <Button Name="TSpotlightShare" Height="28" Padding="9,0" Margin="0,0,6,0" Content="指出左侧分享按钮"/>
+       <Button Name="TOpenShare" Height="28" Padding="9,0" Foreground="{DynamicResource Link}" Content="打开 Tailscale 分享页"/>
+      </WrapPanel>
+      <StackPanel Margin="0,0,12,0">
+       <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+        <Border Background="{DynamicResource NeutralBg}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 0 步 · 可选" Foreground="{DynamicResource Muted}" FontSize="11" FontWeight="SemiBold"/></Border>
+        <TextBlock Text="仅用 Tailscale 时才看（不用直接跳过）" FontSize="14" FontWeight="SemiBold"/>
+       </StackPanel>
+       <TextBlock Style="{StaticResource soft}" FontSize="12.5" TextWrapping="Wrap" Text="如需事前锁单机或作为备用容灾，双方装 Tailscale 后点左下角「分享本机」→ 找到本机点「···」→ Share... 发给对方点 Accept invite（首次一次）。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+
+    <TextBlock Style="{StaticResource soft}" FontSize="12" Margin="4,2,4,0" TextWrapping="Wrap" Text="提示：使用中随时可点「+ 备用通道」不断任务在 EasyTier ↔ Tailscale 间动态互备；支持在线加卡去卡、显卡监控、按目录清理，数据全在 data\，点 × 收进托盘。"/>
+   </StackPanel>
+
+   <!-- 2. BORROWER -->
+   <StackPanel Name="TPanelBorrower" Visibility="Collapsed">
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource SelectedEdge}" BorderThickness="1.5" CornerRadius="11" Padding="16,13" Margin="0,0,0,11">
+     <DockPanel>
+      <Button Name="TGoBorrower" Style="{StaticResource primary}" DockPanel.Dock="Right" Height="30" Padding="11,0" Content="去我要连卡 →"/>
+      <StackPanel Margin="0,0,12,0">
+       <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+        <Border Background="{DynamicResource Primary}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 1 步" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/></Border>
+        <TextBlock Text="粘贴连接码一键导入，直接开跑" FontSize="15" FontWeight="SemiBold"/>
+       </StackPanel>
+       <TextBlock Foreground="{DynamicResource Body}" FontSize="13" TextWrapping="Wrap" Text="复制机主发来的连接码（支持整段聊天文字）→ 打开「我要连卡」点「从剪贴板一键导入」→ 直接点「打开终端」或「VS Code」开跑！EasyTier / 局域网连接码免装任何组网软件。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+
+    <Border Background="{DynamicResource Soft}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12">
+     <DockPanel>
+      <Button Name="TBOpenTs" DockPanel.Dock="Right" Height="28" Padding="10,0" Content="下载 Tailscale"/>
+      <StackPanel Margin="0,0,12,0">
+       <StackPanel Orientation="Horizontal" Margin="0,0,0,4">
+        <Border Background="{DynamicResource NeutralBg}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 0 步 · 可选" Foreground="{DynamicResource Muted}" FontSize="11" FontWeight="SemiBold"/></Border>
+        <TextBlock Text="仅机主发来 Tailscale 分享链接时才看（否则跳过）" FontSize="14" FontWeight="SemiBold"/>
+       </StackPanel>
+       <TextBlock Style="{StaticResource soft}" FontSize="12.5" TextWrapping="Wrap" Text="先安装登录 Tailscale 并点开对方的 Accept invite，再导入连接码。先用 EasyTier 连上之后再装 Tailscale，也随时可由机主动态加绑为备用通道。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+   </StackPanel>
+
+   <!-- 3. SELF -->
+   <StackPanel Name="TPanelSelf" Visibility="Collapsed">
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,13" Margin="0,0,0,10">
+     <DockPanel>
+      <Button Name="TGoSelfCreate" Style="{StaticResource primary}" DockPanel.Dock="Right" Height="30" Padding="11,0" Content="去新建授权 →"/>
+      <StackPanel Margin="0,0,12,0">
+       <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+        <Border Background="{DynamicResource Primary}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 1 步" Foreground="White" FontSize="11.5" FontWeight="SemiBold"/></Border>
+        <TextBlock Text="开通不过期授权并复制连接码" FontSize="15" FontWeight="SemiBold"/>
+       </StackPanel>
+       <TextBlock Foreground="{DynamicResource Body}" FontSize="13" TextWrapping="Wrap" Text="推荐 EasyTier（免登账号，可取消单机锁多机共用）、同账号 Tailscale（免分享）或局域网直连，勾选「不过期」开通即可。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,13">
+     <StackPanel>
+      <StackPanel Orientation="Horizontal" Margin="0,0,0,5">
+       <Border Background="{DynamicResource GoodBg}" CornerRadius="5" Padding="7,2" Margin="0,0,8,0"><TextBlock Text="第 2 步" Foreground="{DynamicResource Good}" FontSize="11.5" FontWeight="SemiBold"/></Border>
+       <TextBlock Text="另一台电脑一键导入直连" FontSize="15" FontWeight="SemiBold"/>
+      </StackPanel>
+      <TextBlock Foreground="{DynamicResource Body}" FontSize="13" TextWrapping="Wrap" Text="把连接码发到另一台电脑，在「我要连卡」点「从剪贴板一键导入」，即可原生 ssh / VS Code 直连。"/>
+     </StackPanel>
+    </Border>
+   </StackPanel>
+
+   <!-- 4. FAQ -->
+   <StackPanel Name="TPanelFaq" Visibility="Collapsed">
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12" Margin="0,0,0,10">
+     <StackPanel>
+      <TextBlock Text="EasyTier 和 Tailscale 怎么选？公益节点安全吗？" FontWeight="SemiBold" FontSize="14"/>
+      <TextBlock Style="{StaticResource soft}" TextWrapping="Wrap" Margin="0,4,0,0" Text="• EasyTier（推荐）：免注册、对方免装软件、4 节点热备自动切、国内直连/中转快，默认「首次连上锁单机」防转借；流量全程端到端加密，公益节点看不到明文，也支持填自建 VPS 中转。&#x0A;• Tailscale：发码前就事前锁单机，也可作为 EasyTier 的备用容灾通道。"/>
+     </StackPanel>
+    </Border>
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12" Margin="0,0,0,10">
+     <StackPanel>
+      <TextBlock Text="EasyTier 波动能切 Tailscale 吗？先连 EasyTier 后再装 Tailscale 还能加绑吗？" FontWeight="SemiBold" FontSize="14"/>
+      <TextBlock Style="{StaticResource soft}" TextWrapping="Wrap" Margin="0,4,0,0" Text="都可以！在生效中授权详情里点「+ Tailscale 备用」（或反向点「+ EasyTier 加速」），不中断当前任务与工作目录直接加绑双通道。对方即便连上 EasyTier 后才装 Tailscale，接受分享后也能随时加绑，导入新版双通道连接码即原地升级原别名，EasyTier 故障约 6 秒自动切 Tailscale。"/>
+     </StackPanel>
+    </Border>
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12" Margin="0,0,0,10">
+     <StackPanel>
+      <TextBlock Text="连接码能被人改吗？安全吗？" FontWeight="SemiBold" FontSize="14"/>
+      <TextBlock Style="{StaticResource soft}" TextWrapping="Wrap" Margin="0,4,0,0" Text="连接码采用 ChaCha20-Poly1305 AEAD 认证加密，改任意 1 个字符立即校验失败；EasyTier 带 0-RTT HMAC 单机锁，Tailscale 强绑定来源设备 ID。"/>
+     </StackPanel>
+    </Border>
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12" Margin="0,0,0,10">
+     <StackPanel>
+      <TextBlock Text="导入后连不上怎么排查？" FontWeight="SemiBold" FontSize="14"/>
+      <TextBlock Style="{StaticResource soft}" TextWrapping="Wrap" Margin="0,4,0,0" Text="确认机主软件保持在线（点 × 收进托盘即可）；EasyTier 首次建链约 3–5 秒，且默认已同时连接 4 个中转节点自动热备；局域网模式确认本机防火墙放行中转端口。"/>
+     </StackPanel>
+    </Border>
+    <Border Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" CornerRadius="11" Padding="16,12">
+     <DockPanel>
+      <Button Name="TOpenDocsFolder" DockPanel.Dock="Right" Height="30" Padding="11,0" Content="打开文档目录"/>
+      <StackPanel Margin="0,0,12,0">
+       <TextBlock Text="怎么分享给别人 / 换电脑迁移？" FontWeight="SemiBold" FontSize="14"/>
+       <TextBlock Style="{StaticResource soft}" TextWrapping="Wrap" Margin="0,4,0,0" Text="给别人发安装包 Setup.exe（别发 data\）；换电脑把整个目录连 data\ 拷走即可。"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+   </StackPanel>
+  </StackPanel>
+ </ScrollViewer>
+</UserControl>

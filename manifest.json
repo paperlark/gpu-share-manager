@@ -1,0 +1,30 @@
+{
+  "manifest_version": 2,
+  "latest": "1.0.0",
+  "released_at": "2026-12-29T12:08:44Z",
+  "channel": "stable",
+  "force": false,
+  "force_below": null,
+  "force_versions": [],
+  "force_after_hours": 0,
+  "message": "GPU 共享管理器 v1.0.0（Windows + Linux 双平台版）已发布：覆盖安装自动完整保留 data/ 配置与历史记录。",
+  "release_notes": "- 新增内置免 root EasyTier (--no-tun) 跨网通道：免注册、借用人零安装组网软件、支持国内公益节点自动测速与自定义中转，并默认开启「首次连上自动锁单机」防转借（可随时开关或重置绑定）\n- 三模跨网自由选：EasyTier 免装直通（国内快）+ Tailscale（事前强锁单机，支持直连/DERP状态提示与设备别名）+ 局域网直连\n- Windows + Linux 双平台同步发布且 100% 互通：支持 Windows 中转 ↔ Linux 访问、Linux GPU 宿主机本机直跑（免中转）↔ Windows/Linux 访问\n- 全功能跨平台 CLI（gpu-share）+ 安全本地 Web 界面（仅监听 127.0.0.1）+ 单向 ChaCha20-Poly1305 AEAD 加密连接码 + 双端实时显卡监控",
+  "release_url": "https://github.com/paperlark/gpu-share-manager/releases/tag/v1.0.0",
+  "installer_name": "GPUShareManager-Setup-v1.0.0.exe",
+  "installer_url": "https://github.com/paperlark/gpu-share-manager/releases/download/v1.0.0/GPUShareManager-Setup-v1.0.0.exe",
+  "installer_sha256": "2dd8ceba20c5873e39f697c58ac2999db0ae524bcaaf18893ad9baac2d36be8d",
+  "platforms": {
+    "windows": {
+      "name": "GPUShareManager-Setup-v1.0.0.exe",
+      "url": "https://github.com/paperlark/gpu-share-manager/releases/download/v1.0.0/GPUShareManager-Setup-v1.0.0.exe",
+      "sha256": "2dd8ceba20c5873e39f697c58ac2999db0ae524bcaaf18893ad9baac2d36be8d",
+      "size": 25931264
+    },
+    "linux": {
+      "name": "gpu-share-manager-linux-v1.0.0.tar.gz",
+      "url": "https://github.com/paperlark/gpu-share-manager/releases/download/v1.0.0/gpu-share-manager-linux-v1.0.0.tar.gz",
+      "sha256": "34611030832972d1b2e681b2aa1a4f439ff7abd14e016444033f24980a3ce444",
+      "size": 176430
+    }
+  }
+}
