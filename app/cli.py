@@ -20,7 +20,7 @@ import borrower_tools
 import daemon as daemon_mod
 import easytier_engine
 import hosts_store
-from leases import CLOSED, describe, edit_host, public_row
+from leases import CLOSED, describe, edit_host, public_row, refresh_inventory
 import monitor_console
 import platform_compat
 import relay_check
@@ -409,10 +409,7 @@ def cmd_host(args):
         else:
             cfg = hosts_store.get_host(args.id)
             probed = ssh_scanner.probe_local_host(args.id) if hosts_store.is_local_host(cfg) else ssh_scanner.probe_ssh_host(cfg["ssh_host"], cfg.get("ssh_config", ""))
-            cfg["gpu_count"] = probed["gpu_count"]
-            cfg["gpu_model"] = probed["gpu_model"]
-            cfg["gpu_inventory"] = probed["gpu_inventory"]
-            hosts_store.upsert_host(cfg)
+            refresh_inventory(cfg, probed)
             res = {"id": args.id, "gpu_count": probed["gpu_count"], "gpu_model": probed["gpu_model"], "warnings": probed.get("warnings") or []}
         _out(args, res, lambda d: print(f"已刷新主机 {d['id']}：{d['gpu_count']} 张 {d.get('gpu_model') or 'GPU'}"))
         return

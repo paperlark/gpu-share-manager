@@ -96,7 +96,9 @@ def begin(spec):
     count = int(cfg["gpu_count"])
     if not 1 <= count <= 16:
         raise ValueError("Invalid gpu_count")
-    enabled = set(int(i) for i in cfg.get("enabled_gpus", list(range(count))))
+    devices = cfg.get("gpu_inventory") or []
+    available = {int(d["index"]) for d in devices} if len(devices) == count else set(range(count))
+    enabled = set(int(i) for i in cfg.get("enabled_gpus", available))
     model = str(cfg.get("gpu_model") or "").strip()
     ro_binds = cfg.get("readonly_binds") or []
 
@@ -128,7 +130,7 @@ def begin(spec):
     if not isinstance(gpus, str) or not re.fullmatch(r"\d+(,\d+)*", gpus):
         raise ValueError("Invalid GPU selection")
     cards = [int(c) for c in gpus.split(",")]
-    if cards != sorted(set(cards)) or cards[0] < 0 or cards[-1] >= count or any(c not in enabled for c in cards):
+    if cards != sorted(set(cards)) or cards[0] < 0 or not set(cards).issubset(available & enabled):
         raise ValueError("Invalid GPU selection")
 
     inventory = ET.fromstring(sp.check_output(["nvidia-smi", "-q", "-x"], timeout=7)).findall("gpu")

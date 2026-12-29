@@ -89,12 +89,14 @@ def _host_editor(target, manager):
         yield Manager(root, target) if target in hosts_store.load_hosts() else None
 
 
-def edit_host(target, host, manager=None):
+def edit_host(target, host, manager=None, *, expected=None):
     """共享写入入口。host 为 None 时移除配置，保留历史。"""
     cfg = hosts_store.normalize_host(host) if host is not None else None
     if cfg and cfg["id"] != target:
         raise ValueError("主机标识不一致。")
     with _host_editor(target, manager) as owner:
+        if expected is not None and (not owner or owner.config != expected):
+            raise ValueError("探测期间主机配置已变化，请重新刷新。")
         if owner:
             old = hosts_store.workspace_origin(owner.config)
             moved = cfg is None or old != hosts_store.workspace_origin(cfg)
@@ -113,6 +115,16 @@ def edit_host(target, host, manager=None):
         if owner:
             owner.config = saved
         return saved
+
+
+def refresh_inventory(cfg, probed, manager=None):
+    """桌面端、Web 和离线 CLI 的刷新方式保持一致，只替换显卡清单与卡池。"""
+    count = int(probed["gpu_count"])
+    inventory = probed["gpu_inventory"]
+    pool = hosts_store.refreshed_gpu_pool(cfg, count, inventory)
+    updated = dict(cfg, gpu_count=count, gpu_inventory=inventory,
+                   gpu_model=probed["gpu_model"], enabled_gpus=pool)
+    return edit_host(cfg["id"], updated, manager, expected=cfg)
 
 
 def audit(unit, stop=False, *, target):

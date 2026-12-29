@@ -115,3 +115,12 @@ test('切换监控目标后，先发后到的采样不得覆盖新主机', async
   assert.equal(state.monSource, 'host:two');
   assert.equal(state.monData.target, 'two');
 });
+
+test('主机卡池使用实际探测到的设备编号', () => {
+  const { ui, el } = page();
+  ui.renderHostGpuPool(2, [3], [{ index: 1 }, { index: 3 }]);
+  const pool = el('hEnabledGpus').innerHTML;
+  assert.doesNotMatch(pool, /value="0"/);
+  assert.doesNotMatch(pool, /value="1" checked/);
+  assert.match(pool, /value="3" checked/);
+});

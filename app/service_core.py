@@ -8,7 +8,7 @@ import borrower_tools
 import easytier_engine
 import file_console
 import hosts_store
-from leases import CLOSED, Manager, data_root, describe, edit_host, public_row, validate_unit
+from leases import CLOSED, Manager, data_root, describe, edit_host, public_row, refresh_inventory, validate_unit
 import monitor_console
 import platform_compat
 from request_info import (
@@ -315,25 +315,11 @@ class ServiceCore:
             probed = ssh_scanner.probe_local_host(hid)
         else:
             probed = ssh_scanner.probe_ssh_host(cfg["ssh_host"], cfg.get("ssh_config", ""))
-        updated = dict(cfg)
-        old_count = int(cfg["gpu_count"])
-        old_enabled = list(cfg.get("enabled_gpus", list(range(old_count))))
-        new_count = int(probed["gpu_count"])
-        updated["gpu_count"] = new_count
-        updated["gpu_model"] = probed["gpu_model"]
-        updated["gpu_inventory"] = probed["gpu_inventory"]
-        if old_enabled == list(range(old_count)):
-            updated["enabled_gpus"] = list(range(new_count))
-        else:
-            kept = [i for i in old_enabled if i < new_count]
-            updated["enabled_gpus"] = kept if kept else list(range(new_count))
-        hosts_store.upsert_host(updated)
         with self._lock:
-            if hid in self.managers:
-                self.managers[hid].reload_config()
+            refreshed = refresh_inventory(cfg, probed, self.managers.get(hid))
         return {
             "id": hid,
-            "gpu_count": new_count,
+            "gpu_count": refreshed["gpu_count"],
             "gpu_model": probed["gpu_model"],
             "warnings": probed.get("warnings") or [],
             "state": self.get_state(),

@@ -42,7 +42,9 @@ def verify(folder, info, port, owner, write_profile):
     bad = login("true", key="other", ok=False)
     require(bad.returncode == 255 and b"Permission denied" in bad.stderr, "unlisted public key refused")
     cards = info["gpus"].split(",")
-    device_checks = "".join(("test -c " if str(i) in cards else "test ! -e ") + f"/dev/nvidia{i}; " for i in range(count))
+    inventory = cfg.get("gpu_inventory") or []
+    indices = [int(d["index"]) for d in inventory] if len(inventory) == count else range(count)
+    device_checks = "".join(("test -c " if str(i) in cards else "test ! -e ") + f"/dev/nvidia{i}; " for i in indices)
     check = login(f'set -e; test "$HOME" = "{home}"; test "$PWD" = "$HOME"; '
                   'test ! -e "$HOME/.ssh"; ' + device_checks +
                   'test ! -e /run/user; test "$(ls -A | wc -l)" = 0; printf verified > state; whoami')

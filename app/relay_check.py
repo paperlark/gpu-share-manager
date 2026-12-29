@@ -51,10 +51,15 @@ def run_check(cfg):
     is_wsl_dxg = (not Path("/dev/nvidiactl").is_char_device()) and Path("/dev/dxg").is_char_device()
     assert is_wsl_dxg or all(Path("/dev/nvidia" + x).is_char_device() for x in ("ctl", "-uvm")), "GPU 控制设备不可用"
     inventory = ET.fromstring(sp.check_output(["nvidia-smi", "-q", "-x"], timeout=7)).findall("gpu")
-    by_minor = {dev.findtext("minor_number", str(i)): dev for i, dev in enumerate(inventory)}
+    by_minor = {}
+    for i, dev in enumerate(inventory):
+        minor = (dev.findtext("minor_number") or "").strip()
+        by_minor[minor if minor.isdigit() else str(i)] = dev
     check_model = bool(model) and (" / " not in model)
     cards = []
-    for idx in range(expected_count):
+    devices = cfg.get("gpu_inventory") or []
+    indices = [d["index"] for d in devices] if len(devices) == expected_count else range(expected_count)
+    for idx in indices:
         card = str(idx)
         device = by_minor.get(card)
         if (device is not None

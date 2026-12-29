@@ -486,20 +486,22 @@ public class HostsDesk {
             if (!int.TryParse(tbGpuCount.Text.Trim(), out cnt) || cnt < 1) cnt = 1;
             if (cnt > 16) cnt = 16;
             poolPanel.Children.Clear();
-            for (int i = 0; i < cnt; i++) {
+            // 完整清单中的设备编号可能不连续，手工配置仍按数量创建选项。
+            var indices = currentInv.Count == cnt ? currentInv.Select(g => g.Index).OrderBy(i => i) : Enumerable.Range(0, cnt);
+            foreach (int i in indices) {
                 var gi = currentInv.FirstOrDefault(g => g.Index == i);
                 string caption = gi != null ? gi.Display() : ("GPU " + i);
                 var cb = new CheckBox {
                     Tag = i,
                     Content = caption,
-                    IsChecked = checkedSet == null || checkedSet.Count == 0 || checkedSet.Contains(i),
+                    IsChecked = checkedSet == null || checkedSet.Contains(i),
                     Margin = new Thickness(0, 3, 14, 5),
                     VerticalContentAlignment = VerticalAlignment.Center
                 };
                 poolPanel.Children.Add(cb);
             }
         };
-        rebuildPool(initialEnabled);
+        rebuildPool(initialEnabled.Count == 0 ? null : initialEnabled);
         tbGpuCount.TextChanged += (s, e) => {
             var prev = new HashSet<int>(poolPanel.Children.OfType<CheckBox>().Where(c => c.IsChecked == true).Select(c => (int)c.Tag));
             int cnt;
@@ -724,7 +726,7 @@ public class HostsDesk {
                     }
                 }
                 tbGpuCount.Text = Convert.ToString(p["gpu_count"]);
-                rebuildPool(new HashSet<int>(Enumerable.Range(0, Convert.ToInt32(p["gpu_count"]))));
+                rebuildPool(new HashSet<int>(((object[])p["enabled_gpus"]).Select(x => Convert.ToInt32(x))));
                 var pw = p.ContainsKey("warnings") ? ((object[])p["warnings"]).Select(x => Convert.ToString(x)).ToList() : new List<string>();
                 if (pw.Count > 0) {
                     warnText.Text = "探测提醒：" + string.Join("；", pw);

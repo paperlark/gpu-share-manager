@@ -35,11 +35,12 @@ def target_config(target):
 def validate_cards(target, gpus):
     cfg = target_config(target)
     count = int(cfg["gpu_count"])
-    enabled = set(int(i) for i in cfg.get("enabled_gpus", range(count)))
+    available = hosts_store.gpu_indices(count, cfg.get("gpu_inventory"))
+    enabled = set(int(i) for i in cfg.get("enabled_gpus", available))
     if not isinstance(gpus, str) or not re.fullmatch(r"\d+(,\d+)*", gpus):
         raise ValueError("请至少选择一张有效显卡。")
     nums = [int(c) for c in gpus.split(",")]
-    if nums != sorted(set(nums)) or nums[0] < 0 or nums[-1] >= count:
+    if nums != sorted(set(nums)) or not set(nums).issubset(available):
         raise ValueError("显卡编号重复或超出目标范围。")
     if any(n not in enabled for n in nums):
         raise ValueError("所选显卡包含未开放共享的卡，请检查「主机管理」中的卡池设置。")

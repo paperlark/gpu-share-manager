@@ -39,7 +39,7 @@ def main():
     import ssh_scanner
     import updater
     from version import APP_VERSION, GITHUB_REPO
-    from leases import Manager, data_root, describe, edit_host, public_row, CLOSED
+    from leases import Manager, data_root, describe, edit_host, public_row, refresh_inventory, CLOSED
     from request_info import (
         tailscale_devices, lan_interfaces, check_tailscale_peer, validate_lan_pair,
         load_device_aliases, save_device_alias, is_generic_peer_host,
@@ -363,33 +363,23 @@ def main():
                                 probed = ssh_scanner.probe_local_host(hid)
                             else:
                                 probed = ssh_scanner.probe_ssh_host(cfg["ssh_host"], cfg.get("ssh_config", ""))
-                            updated = dict(cfg)
-                            old_count = int(cfg["gpu_count"])
-                            old_enabled = list(cfg.get("enabled_gpus", list(range(old_count))))
-                            new_count = int(probed["gpu_count"])
-                            updated["gpu_count"] = new_count
-                            updated["gpu_model"] = probed["gpu_model"]
-                            updated["gpu_inventory"] = probed["gpu_inventory"]
-                            if old_enabled == list(range(old_count)):
-                                updated["enabled_gpus"] = list(range(new_count))
-                            else:
-                                kept = [i for i in old_enabled if i < new_count]
-                                updated["enabled_gpus"] = kept if kept else list(range(new_count))
-                            hosts_store.upsert_host(updated)
-                            q.put({"op": "_host_reloaded", "id": hid, "seq": seq, "warnings": probed.get("warnings") or [],
-                                   "gpu_count": new_count, "gpu_model": probed["gpu_model"]})
+                            q.put({"op": "_host_reloaded", "id": hid, "seq": seq, "cfg": cfg, "probed": probed})
                         except Exception as exc:
                             send("host_refreshed", seq=seq, id=hid, error=describe(exc))
                     run_bg(_refresh_gpu)
                     continue
                 if op == "_host_reloaded":
                     hid = data["id"]
-                    if hid in managers:
-                        managers[hid].reload_config()
+                    probed = data["probed"]
+                    try:
+                        refresh_inventory(data["cfg"], probed, managers.get(hid))
+                    except Exception as exc:
+                        send("host_refreshed", seq=data["seq"], id=hid, error=describe(exc))
+                        continue
                     refresh()
                     send("host_refreshed", seq=data.get("seq", 0), id=hid,
-                         gpu_count=data.get("gpu_count", 0), gpu_model=data.get("gpu_model", ""),
-                         warnings=data.get("warnings") or [])
+                         gpu_count=probed["gpu_count"], gpu_model=probed["gpu_model"],
+                         warnings=probed.get("warnings") or [])
                     continue
                 if op == "save_host":
                     raw_host = data["host"]

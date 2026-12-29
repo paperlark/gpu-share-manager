@@ -15,6 +15,7 @@ from hosts_store import (
     load_hosts,
     next_free_port,
     portable_ssh_config,
+    refreshed_gpu_pool,
     resolve_ssh_config_path,
     sanitize_alias,
     store_ssh_config_path,
@@ -802,13 +803,11 @@ def _build_probed_host(data: dict, *, host_id: str, ssh_host: str, ssh_config: s
         existing = {}
 
     inv = data.get("gpu_inventory") or []
-    gpu_count = max(1, min(16, int(data.get("gpu_count") or len(inv) or 1)))
+    gpu_count = int(data.get("gpu_count", len(inv)))
     gpu_model = str(data.get("gpu_model") or "")
     label = f"{gpu_model} · {host_id}" if gpu_model else host_id
     port = existing[host_id]["port"] if host_id in existing else next_free_port(existing)
-    enabled_gpus = existing[host_id]["enabled_gpus"] if (
-        host_id in existing and all(i < gpu_count for i in existing[host_id].get("enabled_gpus", []))
-    ) else list(range(gpu_count))
+    enabled_gpus = refreshed_gpu_pool(existing.get(host_id), gpu_count, inv)
 
     return {
         "id": host_id,

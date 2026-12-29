@@ -146,7 +146,7 @@ def normalize_gpu_inventory(raw_inv, gpu_count: int) -> list:
                 idx = int(item.get("index"))
             except (TypeError, ValueError):
                 continue
-            if not 0 <= idx < gpu_count or idx in seen:
+            if idx < 0 or idx in seen or (len(raw_inv) != gpu_count and idx >= gpu_count):
                 continue
             seen.add(idx)
             name = str(item.get("name") or "").strip()[:80]
@@ -159,9 +159,37 @@ def normalize_gpu_inventory(raw_inv, gpu_count: int) -> list:
     return inv
 
 
-def normalize_enabled_gpus(raw_enabled, gpu_count: int) -> list:
+def gpu_indices(gpu_count, inventory):
+    # 完整探测结果使用设备次编号；手工配置和不完整的旧清单沿用连续编号。
+    if inventory and len(inventory) == gpu_count:
+        return sorted(int(g["index"]) for g in inventory)
+    return list(range(gpu_count))
+
+
+def refreshed_gpu_pool(previous, gpu_count, inventory):
+    if not gpu_count:
+        raise ValueError("未探测到显卡，请检查 nvidia-smi 和驱动。")
+    ids = gpu_indices(gpu_count, inventory)
+    if (not 1 <= gpu_count <= 16 or len(inventory) != gpu_count or
+            len(set(ids)) != gpu_count or min(ids) < 0):
+        raise ValueError("显卡清单无效，请核实显卡编号及数量（1-16 张）。")
+    if not previous:
+        return ids
+    old = gpu_indices(previous["gpu_count"], previous.get("gpu_inventory"))
+    enabled = previous["enabled_gpus"]
+    if enabled == old:
+        return ids
+    # 机主设置了专用卡池时，只保留仍然存在的已开放设备。
+    kept = [i for i in enabled if i in ids]
+    if not kept:
+        raise ValueError("原共享卡池中的显卡均未探测到，已保留原配置。请在主机管理中重新选择卡池。")
+    return kept
+
+
+def normalize_enabled_gpus(raw_enabled, gpu_count: int, inventory=None) -> list:
+    available = gpu_indices(gpu_count, inventory)
     if raw_enabled is None or raw_enabled == "":
-        return list(range(gpu_count))
+        return available
     if isinstance(raw_enabled, str):
         parts = [p.strip() for p in raw_enabled.split(",") if p.strip()]
     elif isinstance(raw_enabled, (list, tuple)):
@@ -174,8 +202,8 @@ def normalize_enabled_gpus(raw_enabled, gpu_count: int) -> list:
             idx = int(p)
         except (TypeError, ValueError) as exc:
             raise ValueError("可共享卡池必须为显卡数字索引。") from exc
-        if not 0 <= idx < gpu_count:
-            raise ValueError(f"显卡编号 {idx} 超出该主机显卡数量范围（0-{gpu_count - 1}）。")
+        if idx not in available:
+            raise ValueError(f"显卡编号 {idx} 不在该主机的显卡清单中（{available}）。")
         out.append(idx)
     out = sorted(set(out))
     if not out:
@@ -382,7 +410,7 @@ def normalize_host(raw: dict) -> dict:
         raise ValueError("显卡型号包含非法字符。")
 
     gpu_inventory = normalize_gpu_inventory(raw.get("gpu_inventory"), gpu_count)
-    enabled_gpus = normalize_enabled_gpus(raw.get("enabled_gpus"), gpu_count)
+    enabled_gpus = normalize_enabled_gpus(raw.get("enabled_gpus"), gpu_count, gpu_inventory)
 
     label = str(raw.get("label") or "").strip()[:64]
     if not label:

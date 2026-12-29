@@ -86,9 +86,11 @@ def _validate_gpus(base, gpus_str):
         return False
     cfg = json.loads((base / "host_cfg.json").read_text(encoding="ascii"))
     count = int(cfg["gpu_count"])
-    enabled = set(int(i) for i in cfg.get("enabled_gpus", list(range(count))))
+    devices = cfg.get("gpu_inventory") or []
+    available = {int(d["index"]) for d in devices} if len(devices) == count else set(range(count))
+    enabled = set(int(i) for i in cfg.get("enabled_gpus", available))
     nums = [int(c) for c in gpus_str.split(",")]
-    if nums != sorted(set(nums)) or nums[0] < 0 or nums[-1] >= count:
+    if nums != sorted(set(nums)) or nums[0] < 0 or not set(nums).issubset(available):
         return False
     if any(n not in enabled for n in nums):
         return False
