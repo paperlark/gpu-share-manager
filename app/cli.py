@@ -3,6 +3,8 @@
 Works for both Providers (local Linux GPU hosts or remote SSH hosts) and Borrowers.
 """
 import argparse
+from contextlib import redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -742,7 +744,12 @@ def cmd_files(args):
 
 
 def cmd_check(args):
-    relay_check.check(args.targets or None)
+    if not args.json:
+        return relay_check.check(args.targets or None)
+    # 检查过程会逐项打印。失败时也只让 main 输出一份 JSON 错误。
+    with redirect_stdout(io.StringIO()) as output:
+        relay_check.check(args.targets or None)
+    print(json.dumps({"ok": True, "messages": output.getvalue().splitlines()}, ensure_ascii=False))
 
 
 def cmd_update(args):

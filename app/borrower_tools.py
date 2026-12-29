@@ -143,7 +143,7 @@ def _unmanaged_ssh_hosts() -> set:
         if len(parts) >= 2 and parts[0].lower() == "host":
             for pat in parts[1:]:
                 if "*" not in pat and "?" not in pat and not pat.startswith("!"):
-                    found.add(pat)
+                    found.add(pat.lower())
     return found
 
 
@@ -202,12 +202,12 @@ def _choose_alias(suggested: str, hostname: str, port: int, user: str, host_key_
                 return item["alias"]
     base = suggested if ALIAS_RE.fullmatch(suggested) else f"gpu-{port}"
     cur = existing.get(base)
-    if base not in unmanaged and (cur is None or (cur.get("hostname") == hostname and str(cur.get("port")) == str(port) and cur.get("user") == user)):
+    if base.lower() not in unmanaged and (cur is None or (cur.get("hostname") == hostname and str(cur.get("port")) == str(port) and cur.get("user") == user)):
         return base
     for n in range(2, 100):
         cand = f"{base[:28]}-{n}"
         c = existing.get(cand)
-        if cand not in unmanaged and (c is None or (c.get("hostname") == hostname and str(c.get("port")) == str(port) and c.get("user") == user)):
+        if cand.lower() not in unmanaged and (c is None or (c.get("hostname") == hostname and str(c.get("port")) == str(port) and c.get("user") == user)):
             return cand
     return f"gpu-{port}"
 
@@ -248,7 +248,7 @@ def import_connect_code(raw_text: str, alias: str = "") -> dict:
         alias = _choose_alias(info["suggested_alias"], info["hostname"], info["port"], info["user"], info.get("host_key_alias", ""))
     if not ALIAS_RE.fullmatch(alias):
         raise ValueError("SSH 别名只能包含字母、数字、点、下划线和连字符（1-32 位）。")
-    if alias in _unmanaged_ssh_hosts():
+    if alias.lower() in _unmanaged_ssh_hosts():
         raise ValueError(f"~/.ssh/config 中已存在同名自定义主机「{alias}」，为避免冲突请换一个 SSH 别名。")
 
     ssh_dir = _ssh_dir()
@@ -345,6 +345,8 @@ def import_connect_code(raw_text: str, alias: str = "") -> dict:
         "    ForwardX11 no",
         "    ServerAliveInterval 15",
         "    ServerAliveCountMax 2",
+        # 结束本别名的作用域，保留原配置顶部全局选项对其他主机的作用。
+        "Host *",
         end,
     ])
     block = "\n".join(lines)
@@ -353,7 +355,8 @@ def import_connect_code(raw_text: str, alias: str = "") -> dict:
     cur = cfg.read_text(encoding="utf-8-sig") if cfg.exists() else ""
     pat = re.compile(r"(?ms)^" + re.escape(start) + r".*?^" + re.escape(end) + r"\r?\n?")
     clean = pat.sub("", cur).strip()
-    nxt = (clean + "\n\n" + block + "\n") if clean else (block + "\n")
+    # OpenSSH 的 User 和 Port 取首次匹配值，专用配置必须排在通配默认值之前。
+    nxt = block + "\n" + (("\n" + clean + "\n") if clean else "")
     platform_compat.write_private_file(cfg, nxt.encode("utf-8"))
 
     if info["net_mode"] == "easytier":
