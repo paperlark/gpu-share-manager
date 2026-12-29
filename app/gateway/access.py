@@ -175,7 +175,8 @@ def timer_request(unit, revision=None, seconds=None, *, gpus=None, target):
         request = ["keep"]
     script = b"""
 import os, sys, socket
-path = os.path.join(os.environ["XDG_RUNTIME_DIR"], sys.argv[1], "timer.sock")
+runtime_dir = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+path = os.path.join(runtime_dir, sys.argv[1], "timer.sock")
 with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
     client.settimeout(6)
     client.connect(path)

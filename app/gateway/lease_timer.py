@@ -9,8 +9,7 @@ import subprocess
 import sys
 import time
 
-# A manager needs to remain reachable for an open-ended grant. There is no
-# scheduled end, but losing the owner for this long must not orphan the service.
+# 计时服务与管理端失联时，限时和不限时授权共用同一宽限期。
 GRACE = 900
 MAX_STEP = 365 * 86400
 
@@ -113,18 +112,21 @@ def supervise(ttl):
         watchdog.connect(notify)
         child = subprocess.Popen(["/usr/sbin/sshd", "-D", "-e", "-f", base / "sshd_config"])
         unlimited = ttl == 0
-        limit = now() + (GRACE if unlimited else ttl)
+        started = now()
+        contact_limit = started + GRACE
+        limit = contact_limit if unlimited else started + ttl
         revision = 0
         previous = None
         next_ping = 0
         while child.poll() is None:
             current = now()
-            if current >= limit:
+            stop_at = min(limit, contact_limit)
+            if current >= stop_at:
                 break
             if current >= next_ping:
                 watchdog.send(b"WATCHDOG=1")
                 next_ping = current + 5
-            server.settimeout(min(1.0, limit - current))
+            server.settimeout(min(1.0, stop_at - current))
             try:
                 conn, _ = server.accept()
             except socket.timeout:
@@ -134,21 +136,16 @@ def supervise(ttl):
                     conn.settimeout(0.5)
                     request = json.loads(conn.recv(512))
                     current = now()
-                    if current >= limit or child.poll() is not None:
+                    if current >= stop_at or child.poll() is not None:
                         break
-                    if request == ["keep"]:
-                        if unlimited:
-                            limit = current + GRACE
-                    elif previous is None or request != previous:
+                    if request != ["keep"] and (previous is None or request != previous):
                         op = request[0] if isinstance(request, list) and len(request) == 3 else None
                         if op == "change":
                             _, rev, seconds = request
                             if (type(rev) is not int or rev != revision + 1
                                     or type(seconds) is not int or not 0 <= seconds <= MAX_STEP):
                                 continue
-                            if seconds == 0:
-                                limit = current + GRACE
-                            else:
+                            if seconds:
                                 limit = (current if unlimited else limit) + seconds
                             unlimited = seconds == 0
                             previous, revision = request, rev
@@ -167,6 +164,10 @@ def supervise(ttl):
                             previous, revision = request, rev
                         else:
                             continue
+                    # 有效回执和重试只刷新联系期限，不能延长限时授权的到期时间。
+                    contact_limit = current + GRACE
+                    if unlimited:
+                        limit = contact_limit
                     cur_gpus = (base / "gpus").read_text(encoding="ascii").strip()
                     conn.send(json.dumps([revision, unlimited, max(0, limit - now()), cur_gpus]).encode())
                 except (ValueError, TypeError, OSError):

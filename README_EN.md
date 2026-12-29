@@ -118,7 +118,7 @@ gpu-share monitor --link gpu-mygpu                 # Monitor assigned GPUs & dis
 
 - **Filesystem isolation**: Rootless `bubblewrap` sandbox exposes only the lease workspace and optional extra dirs—never host code, datasets, or `~/.ssh`.
 - **Hardware GPU isolation**: Only assigned `/dev/nvidia<N>` devices exist inside the sandbox.
-- **Hard teardown**: `systemd --user` watchdog destroys the entire cgroup process tree on expiry, revocation, or disconnect.
+- **Expiry and disconnects**. On expiry or revocation, `systemd --user` stops the lease's process group. If the manager loses contact unexpectedly, the host stops the lease at its original deadline or 15 minutes after the last valid control message, whichever comes first. The same 15-minute grace period applies to unlimited leases.
 - **End-to-end security**: Zero public SSH ports; RFC 8439 ChaCha20-Poly1305 AEAD codes; per-lease ephemeral EasyTier rooms with port whitelisting and default single-device lock (relays see ciphertext only); local Web UI bound to `127.0.0.1` with random session token and CSRF guards.
 
 ---

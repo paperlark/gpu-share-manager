@@ -1063,14 +1063,17 @@ class Manager:
         async def keep_alive():
             while True:
                 await asyncio.sleep(2)
-                if info["deadline"] is not None or time.monotonic() - info["keep_at"] < 90:
+                if time.monotonic() - info["keep_at"] < 90:
+                    continue
+                # 短租期在失联宽限期内会自然到期，无需额外 SSH 心跳。
+                if info["deadline"] is not None and info["deadline"] <= info["keep_at"] + 900:
                     continue
                 rev, sent = info["revision"], time.monotonic()
                 try:
                     remote_rev, unlimited, left, _ = await asyncio.to_thread(gateway.timer_request, unit, target=self.target)
                     if rev != info["revision"] or session.changing:
                         continue
-                    if remote_rev != rev or not unlimited:
+                    if remote_rev != rev or unlimited != (info["deadline"] is None):
                         self.events.put(("error", "组机有效期与本机不一致，已停止中转。"))
                         session.stop.set()
                         return
@@ -1415,10 +1418,9 @@ class Manager:
             et_restarts = 0
             while not (session.stop.is_set() or self.stop_event.is_set()):
                 now = time.monotonic()
-                if info["deadline"] is not None:
-                    if now >= info["deadline"]:
-                        break
-                elif now - info["keep_at"] >= 900:
+                if info["deadline"] is not None and now >= info["deadline"]:
+                    break
+                if now - info["keep_at"] >= 900:
                     self.events.put(("error", "连续 15 分钟无法确认组机状态，已停止中转。"))
                     break
                 if et_tunnel is not None and not et_fatal_stopped and now >= et_check_at:
