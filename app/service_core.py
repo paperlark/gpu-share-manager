@@ -1,6 +1,6 @@
 """Shared thread-safe service controller backing the cross-platform daemon, CLI, and Web UI."""
+from concurrent.futures import Future, TimeoutError as FutureTimeout
 from functools import partial
-import json
 import threading
 import time
 
@@ -25,18 +25,23 @@ import updater
 from version import APP_VERSION, GITHUB_REPO
 
 
+def _confirmed(reply, timeout, operation):
+    """只有对应操作完成后才能向 CLI / Web 返回成功。超时不取消仍在执行的远端操作。"""
+    try:
+        return reply.result(timeout=timeout)
+    except FutureTimeout as exc:
+        raise TimeoutError(f"{operation}尚未确认，等待超时，请刷新查看状态。") from exc
+
+
 class ServiceCore:
     """Owns active per-host Managers, file locks, event draining, and unified API operations."""
 
     def __init__(self):
         self._lock = threading.RLock()
-        self._cv = threading.Condition(self._lock)
         self.managers = {}
         self.locks = {}
         self.attach_errors = {}
         self.recent_errors = []
-        self._event_seq = 0
-        self._last_events = []  # list of (seq, target, kind, msg)
         self._stop = threading.Event()
         self._pump_thread = None
         self._file_inv = file_console.Inventory(on_emit=lambda ev: None)
@@ -49,8 +54,7 @@ class ServiceCore:
 
     def shutdown(self):
         self._stop.set()
-        with self._cv:
-            self._cv.notify_all()
+        with self._lock:
             mgrs = list(self.managers.values())
             lks = list(self.locks.values())
             self.managers.clear()
@@ -71,11 +75,10 @@ class ServiceCore:
             self._file_inv.reset()
 
     def _record_error(self, text: str):
-        with self._cv:
+        with self._lock:
             self.recent_errors.append({"ts": time.time(), "text": str(text)})
             if len(self.recent_errors) > 30:
                 self.recent_errors = self.recent_errors[-30:]
-            self._cv.notify_all()
 
     def attach_hosts(self) -> dict:
         try:
@@ -130,20 +133,10 @@ class ServiceCore:
             for manager in mgrs:
                 while not manager.events.empty():
                     kind, msg = manager.events.get()
-                    with self._cv:
-                        self._event_seq += 1
-                        self._last_events.append((self._event_seq, manager.target, kind, msg))
-                        if len(self._last_events) > 200:
-                            self._last_events = self._last_events[-200:]
-                        if kind == "error":
-                            self.recent_errors.append({"ts": time.time(), "text": f"{manager.target} · {msg}"})
-                            if len(self.recent_errors) > 30:
-                                self.recent_errors = self.recent_errors[-30:]
-                        elif kind == "warn":
-                            self.recent_errors.append({"ts": time.time(), "text": f"{manager.target} · [安全拦截] {msg}"})
-                            if len(self.recent_errors) > 30:
-                                self.recent_errors = self.recent_errors[-30:]
-                        self._cv.notify_all()
+                    if kind == "error":
+                        self._record_error(f"{manager.target} · {msg}")
+                    elif kind == "warn":
+                        self._record_error(f"{manager.target} · [安全拦截] {msg}")
             self._stop.wait(0.12)
 
     def _find_manager(self, unit: str) -> Manager:
@@ -153,22 +146,6 @@ class ServiceCore:
         if len(matches) != 1:
             raise ValueError("找不到唯一的授权记录，请刷新后重试。")
         return matches[0]
-
-    def _wait_event(self, target: str, after_seq: int, wanted_kinds: set, timeout: float = 45.0):
-        deadline = time.monotonic() + timeout
-        with self._cv:
-            while True:
-                for seq, ev_target, kind, msg in self._last_events:
-                    if seq <= after_seq or ev_target != target:
-                        continue
-                    if kind == "error":
-                        raise RuntimeError(msg)
-                    if kind in wanted_kinds:
-                        return kind, msg
-                rem = deadline - time.monotonic()
-                if rem <= 0 or self._stop.is_set():
-                    raise TimeoutError("等待操作确认超时，请稍后刷新查看状态。")
-                self._cv.wait(timeout=min(rem, 0.4))
 
     def get_state(self) -> dict:
         try:
@@ -384,7 +361,6 @@ class ServiceCore:
             if target not in self.managers:
                 raise ValueError("该主机当前不可用或正在由另一个管理器实例负责，请检查「主机管理」。")
             manager = self.managers[target]
-            start_seq = self._event_seq
 
         net_mode = str(data.get("net_mode") or "tailscale").lower()
         role = str(data.get("role") or "外借").strip()
@@ -434,9 +410,12 @@ class ServiceCore:
                 from request_info import resolve_peer_label
                 who = resolve_peer_label(peer_node, ts_st, fallback_who=peer_ip)[:32]
 
+        # 开通线程在整个租期内保持运行，连接可用时就应答本次请求。
+        started = Future()
         manager.run_task(
             partial(
                 manager.grant,
+                on_live=started.set_result,
                 unlimited=unlimited,
                 expected_peer_id=expected_peer_id,
                 source=source,
@@ -447,10 +426,13 @@ class ServiceCore:
                 et_relay=et_relay,
             ),
             peer_ip, who, purpose, minutes, role, gpus, memory, cpu,
+            completion=started,
         )
         if not wait_live:
             return {"started": True, "target": target}
-        _, unit = self._wait_event(target, start_seq, {"live"}, timeout=timeout)
+        unit = _confirmed(started, timeout, "开通授权")
+        if not unit:
+            raise RuntimeError("授权在开通完成前已停止。")
         code = manager.get_connect_code(unit)
         st = self.get_state()
         row = next((r for r in st["rows"] if r["unit"] == unit), None)
@@ -461,34 +443,24 @@ class ServiceCore:
 
     def adjust(self, unit: str, revision: int, minutes: int, unlimited: bool, *, wait: bool = True) -> dict:
         mgr = self._find_manager(unit)
-        with self._lock:
-            start_seq = self._event_seq
-        mgr.adjust(unit, int(revision), int(minutes), bool(unlimited))
+        reply = mgr.adjust(unit, int(revision), int(minutes), bool(unlimited))
         if wait:
-            self._wait_event(mgr.target, start_seq, {"adjusted"}, timeout=20.0)
+            _confirmed(reply, 20.0, f"{unit} 调整期限")
         return {"unit": unit, "state": self.get_state()}
 
     def adjust_gpus(self, unit: str, revision: int, gpus: str, *, wait: bool = True) -> dict:
         mgr = self._find_manager(unit)
-        with self._lock:
-            start_seq = self._event_seq
-        mgr.adjust_gpus(unit, int(revision), str(gpus))
-        info = {}
-        if wait:
-            _, raw = self._wait_event(mgr.target, start_seq, {"gpus_adjusted"}, timeout=20.0)
-            info = json.loads(raw)
+        reply = mgr.adjust_gpus(unit, int(revision), str(gpus))
+        info = _confirmed(reply, 20.0, f"{unit} 调整显卡") if wait else {}
         return {"unit": unit, "adjusted": info, "state": self.get_state()}
 
     def attach_backup(self, unit: str, backup_kind: str = "", peer_ip: str = "", et_relay: str = "", *, wait: bool = True) -> dict:
         mgr = self._find_manager(unit)
-        with self._lock:
-            start_seq = self._event_seq
-        mgr.attach_backup(unit, backup_kind=backup_kind, peer_ip=peer_ip, et_relay=et_relay)
+        reply = mgr.attach_backup(unit, backup_kind=backup_kind, peer_ip=peer_ip, et_relay=et_relay)
         info = {}
         code = None
         if wait:
-            _, raw = self._wait_event(mgr.target, start_seq, {"backup_attached"}, timeout=45.0)
-            info = json.loads(raw)
+            info = _confirmed(reply, 45.0, f"{unit} 加绑备用通道")
             code = mgr.get_connect_code(unit)
         return {"unit": unit, "backup": info, "code": code, "state": self.get_state()}
 
@@ -498,35 +470,34 @@ class ServiceCore:
         if not snap:
             raise ValueError("找不到该授权记录。")
         if delete and snap["state"] in CLOSED:
-            mgr.delete_record(unit)
+            reply = mgr.delete_record(unit)
         else:
-            mgr.revoke(unit, delete=delete)
+            reply = mgr.revoke(unit, delete=delete)
         if wait:
-            deadline = time.monotonic() + (45.0 if delete else 25.0)
-            while time.monotonic() < deadline:
-                cur = mgr.snapshot().get(unit)
-                if delete and cur is None:
-                    break
-                if not delete and cur and cur["state"] in CLOSED:
-                    break
-                time.sleep(0.15)
-        return {"unit": unit, "deleted": delete, "state": self.get_state()}
+            _confirmed(reply, 45.0 if delete else 25.0, f"{unit} 清理" if delete else f"{unit} 撤销")
+        return {"unit": unit, "deleted": delete and wait, "state": self.get_state()}
 
     def revoke_all(self) -> dict:
         with self._lock:
             mgrs = list(self.managers.values())
-        units = []
+        replies = {}
+        failed = []
         for mgr in mgrs:
             for unit, row in mgr.snapshot().items():
                 if row["state"] == "使用中":
-                    mgr.revoke(unit, delete=False)
-                    units.append((mgr, unit))
+                    try:
+                        replies[unit] = mgr.revoke(unit, delete=False)
+                    except (ValueError, RuntimeError) as exc:
+                        failed.append(f"{unit} · {describe(exc)}")
         deadline = time.monotonic() + 25.0
-        while time.monotonic() < deadline:
-            if all((m.snapshot().get(u) or {}).get("state") in CLOSED for m, u in units):
-                break
-            time.sleep(0.15)
-        return {"revoked": [u for _, u in units], "state": self.get_state()}
+        for unit, reply in replies.items():
+            try:
+                _confirmed(reply, max(0, deadline - time.monotonic()), "撤销")
+            except (RuntimeError, TimeoutError) as exc:
+                failed.append(f"{unit} · {describe(exc)}")
+        if failed:
+            raise RuntimeError("以下授权未确认收回，请刷新查看状态：\n" + "\n".join(failed))
+        return {"revoked": list(replies), "state": self.get_state()}
 
     # ---------------- Monitor ----------------
 

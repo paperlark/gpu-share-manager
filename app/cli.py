@@ -192,7 +192,9 @@ def cmd_daemon(args):
                 except OSError:
                     pass
             time.sleep(0.2)
-        _out(args, {"stopped": True, "was_running": True}, lambda _: print("后台服务已安全停止（所有生效中授权均已撤销回收）。"))
+        else:
+            raise TimeoutError("后台服务尚未确认退出，请稍后重新检查服务和授权状态。")
+        _out(args, {"stopped": True, "was_running": True}, lambda _: print("后台服务已停止。"))
         return
     if act == "status":
         info = daemon_mod.probe_daemon(timeout=2.0)
