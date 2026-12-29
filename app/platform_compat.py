@@ -129,6 +129,18 @@ def unrestrict_private_key_file(path: Path) -> None:
             pass
 
 
+def replace_file(tmp: Path, path: Path) -> None:
+    """沿用私有文件的重试策略，避免 Windows 短暂占用文件导致原子替换失败。"""
+    for attempt in range(4):
+        try:
+            os.replace(tmp, path)
+            return
+        except PermissionError:
+            if not IS_WINDOWS or attempt >= 3:
+                raise
+            time.sleep(0.05 * (attempt + 1))
+
+
 def write_private_file(path: Path, data: bytes) -> None:
     """Atomically write sensitive file with 0600 permissions on POSIX."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -148,17 +160,7 @@ def write_private_file(path: Path, data: bytes) -> None:
                     pass
                 raise
             os.chmod(tmp, 0o600)
-        if IS_WINDOWS:
-            for attempt in range(4):
-                try:
-                    os.replace(tmp, path)
-                    break
-                except PermissionError:
-                    if attempt >= 3:
-                        raise
-                    time.sleep(0.05 * (attempt + 1))
-        else:
-            os.replace(tmp, path)
+        replace_file(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
 

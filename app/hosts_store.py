@@ -528,7 +528,7 @@ def save_hosts(hosts_map: dict) -> dict:
     payload = {"version": 1, "hosts": list(normalized.values())}
     try:
         tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        os.replace(tmp, path)
+        platform_compat.replace_file(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
     return normalized
@@ -603,7 +603,7 @@ def upsert_portable_ssh_entry(alias: str, hostname: str, port: int = 22, user: s
     tmp = cfg.with_name(cfg.name + f".{secrets.token_hex(4)}.tmp")
     try:
         tmp.write_text(nxt, encoding="utf-8")
-        os.replace(tmp, cfg)
+        platform_compat.replace_file(tmp, cfg)
     finally:
         tmp.unlink(missing_ok=True)
     return "@data/ssh_config"

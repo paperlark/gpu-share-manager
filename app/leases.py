@@ -7,7 +7,6 @@ import hashlib
 import importlib.util
 import ipaddress
 import json
-import os
 from pathlib import Path
 import queue
 import re
@@ -354,7 +353,7 @@ class Manager:
         tmp = self.root / f"history.{secrets.token_hex(4)}.tmp"
         try:
             tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
-            os.replace(tmp, self.path)
+            platform_compat.replace_file(tmp, self.path)
             self.rows = rows
         finally:
             tmp.unlink(missing_ok=True)

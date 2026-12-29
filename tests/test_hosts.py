@@ -8,6 +8,7 @@ import cli
 import file_console
 import hosts_store
 import leases
+import platform_compat
 import ssh_scanner
 
 
@@ -18,6 +19,32 @@ class HostTests(LocalCase):
     def record(self, state="已停止"):
         self.mgr.update(UNIT, who="示例", purpose="test", state=state, created=1, target="lab",
                         port=24090, net_mode="lan", peer="*", public_key="test", profile_id="test")
+
+    def test_transient_windows_file_lock_does_not_drop_history(self):
+        self.add_manager()
+        replace = platform_compat.os.replace
+        attempts = []
+
+        def briefly_busy(src, dst):
+            attempts.append(dst)
+            if len(attempts) == 1:
+                raise PermissionError("busy")
+            replace(src, dst)
+
+        with patch.object(platform_compat, "IS_WINDOWS", True), \
+                patch.object(platform_compat.os, "replace", side_effect=briefly_busy):
+            self.record()
+        self.assertEqual(len(attempts), 2)
+        self.assertIn(UNIT, json.loads(self.mgr.path.read_text(encoding="utf-8")))
+
+    def test_persistent_write_failure_keeps_last_good_state(self):
+        self.add_manager()
+        self.record()
+        with patch.object(platform_compat.os, "replace", side_effect=PermissionError("busy")):
+            with self.assertRaises(PermissionError):
+                self.mgr.update(UNIT, state="已撤销")
+        self.assertEqual(self.mgr.rows[UNIT]["state"], "已停止")
+        self.assertEqual(json.loads(self.mgr.path.read_text(encoding="utf-8"))[UNIT]["state"], "已停止")
 
     def test_cli_does_not_write_before_daemon_accepts(self):
         self.add_manager()
