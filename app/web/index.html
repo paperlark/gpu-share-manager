@@ -380,8 +380,8 @@ const S = {
   state: null, peers: null, easytier: null, borrower: null,
   tab: 'detail', filter: 'all', search: '', selectedUnit: null,
   codeCache: {},
-  fileUnit: '', fileSummary: null, filePage: null, fileDisk: '',
-  monSource: '', monWindow: 3600, monData: null, monTimer: null, monAuto: 5,
+  fileUnit: '', fileSummary: null, filePage: null, fileDisk: '', fileRequest: 0,
+  monSource: '', monWindow: 3600, monData: null, monTimer: null, monAuto: 5, monPending: null,
   scanResult: null, editingHost: null, grantSource: null, grantNet: 'easytier',
 };
 
@@ -502,7 +502,11 @@ function renderSidebar() {
     </div>`;
   }).join('');
   el.querySelectorAll('.lease-item').forEach(node => {
-    node.onclick = () => { S.selectedUnit = node.dataset.unit; S.tab = 'detail'; syncTabs(); renderSidebar(); renderContent(); };
+    node.onclick = () => {
+      S.selectedUnit = node.dataset.unit;
+      if (S.fileUnit !== S.selectedUnit) { S.fileUnit = S.selectedUnit; clearFilePreview(); }
+      renderSidebar(); switchTab('detail');
+    };
   });
 }
 
@@ -711,10 +715,18 @@ async function doRevoke(unit, del) {
 }
 
 // ---------------- Files Tab ----------------
+function clearFilePreview() {
+  // 使上一轮扫描、翻页及其清理凭据一起失效，包括 A → B → A 的情况。
+  S.fileRequest++;
+  S.fileSummary = null; S.filePage = null; S.fileDisk = '';
+}
 function renderFiles() {
   const c = document.getElementById('content');
   const rows = S.state.rows || [];
-  if (!S.fileUnit && rows.length) S.fileUnit = S.selectedUnit || rows[0].unit;
+  if (!rows.some(r => r.unit === S.fileUnit)) {
+    clearFilePreview();
+    S.fileUnit = rows.some(r => r.unit === S.selectedUnit) ? S.selectedUnit : (rows[0]?.unit || '');
+  }
   const opts = rows.map(r => `<option value="${esc(r.unit)}" ${r.unit === S.fileUnit ? 'selected' : ''}>${esc(r.who)} · ${esc(r.host_label)} [${esc(r.state)}] (${esc(r.unit)})</option>`).join('');
   let body = `<div class="card">
     <div class="card-title"><span>授权工作目录审查与清理</span></div>
@@ -724,7 +736,7 @@ function renderFiles() {
     </div>
   </div>`;
 
-  if (S.fileSummary) {
+  if (S.fileSummary && S.fileSummary.unit === S.fileUnit) {
     const sm = S.fileSummary;
     const order = sm.disk_order || Object.keys(sm.disks || {});
     const cards = order.map(did => {
@@ -766,35 +778,61 @@ function renderFiles() {
   }
   c.innerHTML = body;
   const sel = document.getElementById('fUnitSel');
-  if (sel) sel.onchange = () => { S.fileUnit = sel.value; };
-  const btn = document.getElementById('btnScanFiles');
-  if (btn) btn.onclick = async () => {
-    if (!S.fileUnit) return;
-    try {
-      toast('正在扫描远端授权目录…');
-      const res = await api('POST', '/api/files/scan', { unit: S.fileUnit });
-      S.fileSummary = res.summary; S.filePage = res.page; S.fileDisk = '';
-      renderFiles();
-    } catch (e) { toast(e.message, true); }
+  if (sel) sel.onchange = () => {
+    S.fileUnit = sel.value;
+    clearFilePreview();
+    renderFiles();
   };
+  const btn = document.getElementById('btnScanFiles');
+  if (btn) btn.onclick = () => scanFiles();
+}
+async function scanFiles(afterPurge = '') {
+  const unit = S.fileUnit;
+  if (!unit) return;
+  clearFilePreview();
+  renderFiles();
+  const request = S.fileRequest;
+  try {
+    toast(afterPurge || '正在扫描远端授权目录…');
+    const res = await api('POST', '/api/files/scan', { unit });
+    if (request !== S.fileRequest || unit !== S.fileUnit || res.summary.unit !== unit) return;
+    S.fileSummary = res.summary; S.filePage = res.page;
+    if (S.tab === 'files') renderFiles();
+  } catch (e) { if (request === S.fileRequest) toast(e.message, true); }
 }
 async function filterFileDisk(disk) {
   S.fileDisk = disk;
   await loadFilePage(0);
 }
 async function loadFilePage(idx) {
+  const unit = S.fileUnit;
+  if (!S.fileSummary || S.fileSummary.unit !== unit) return;
+  const request = ++S.fileRequest;
   try {
-    S.filePage = await api('POST', '/api/files/page', { unit: S.fileSummary.unit, index: idx, disk: S.fileDisk });
-    renderFiles();
-  } catch (e) { toast(e.message, true); }
+    const page = await api('POST', '/api/files/page', { unit, index: idx, disk: S.fileDisk });
+    if (request !== S.fileRequest || page.unit !== S.fileUnit) return;
+    S.filePage = page;
+    if (S.tab === 'files') renderFiles();
+  } catch (e) { if (request === S.fileRequest) toast(e.message, true); }
 }
 async function purgeFiles(unit, token, disk) {
-  if (!confirm(`确定永久删除 ${disk || '全部授权目录'} 中的文件？不可恢复！`)) return;
+  const sm = S.fileSummary;
+  const row = S.state.rows.find(r => r.unit === unit);
+  const target = disk ? sm?.disks?.[disk] : sm;
+  if (!row || unit !== S.fileUnit || sm?.unit !== unit || !token || token !== target?.token) {
+    return toast('授权或清单已变化，请重新扫描。', true);
+  }
+  const label = disk ? `${target.name || disk}（${target.path}）` : '全部授权目录';
+  if (!confirm(`${row.who} · ${row.host_label}\n${unit}\n确定永久删除 ${label} 中的文件？不可恢复！`)) return;
+  clearFilePreview();
+  const request = S.fileRequest;
+  renderFiles();
   try {
     await api('POST', '/api/files/purge', { unit, token, disk });
-    toast('目录清理完成');
-    const res = await api('POST', '/api/files/scan', { unit });
-    S.fileSummary = res.summary; S.filePage = res.page; renderFiles();
+    const done = `${row.who}（${unit}）目录清理完成`;
+    if (request === S.fileRequest && unit === S.fileUnit && S.tab === 'files') {
+      await scanFiles(done);
+    } else { toast(done); }
   } catch (e) { toast(e.message, true); }
 }
 
@@ -837,7 +875,10 @@ function renderMonitor() {
   const sources = [];
   (S.state.hosts || []).forEach(h => sources.push({ key: 'host:' + h.id, label: `[机主] ${h.label} (${h.id})` }));
   ((S.borrower && S.borrower.links) || []).forEach(l => sources.push({ key: 'link:' + l.alias, label: `[借用] ${l.alias} (${l.hostname}:${l.port})` }));
-  if (!S.monSource && sources.length) S.monSource = sources[0].key;
+  if (!sources.some(s => s.key === S.monSource)) {
+    S.monSource = sources[0]?.key || '';
+    S.monData = null; S.monPending = null;
+  }
   const opts = sources.map(s => `<option value="${esc(s.key)}" ${s.key === S.monSource ? 'selected' : ''}>${esc(s.label)}</option>`).join('');
   const d = S.monData;
 
@@ -883,20 +924,27 @@ function renderMonitor() {
   }
   c.innerHTML = body;
   const sel = document.getElementById('mSource');
-  if (sel) sel.onchange = () => { S.monSource = sel.value; S.monData = null; pollMonitor(); };
+  if (sel) sel.onchange = () => {
+    S.monSource = sel.value; S.monData = null; S.monPending = null;
+    renderMonitor(); pollMonitor();
+  };
   const auto = document.getElementById('mAuto');
   if (auto) auto.onchange = () => { S.monAuto = parseInt(auto.value, 10); resetMonitorTimer(); };
   const btn = document.getElementById('btnPollMon');
   if (btn) btn.onclick = () => pollMonitor();
 }
 async function pollMonitor() {
-  if (!S.monSource) return;
+  if (!S.monSource || S.tab !== 'monitor' || S.monPending) return;
   const [kind, ...rest] = S.monSource.split(':');
   const target = rest.join(':');
+  const request = S.monPending = { source_kind: kind, target, window_sec: S.monWindow };
   try {
-    S.monData = await api('POST', '/api/monitor/live', { source_kind: kind, target, window_sec: S.monWindow });
+    const data = await api('POST', '/api/monitor/live', request);
+    if (S.monPending !== request) return;
+    S.monData = data;
     if (S.tab === 'monitor') renderMonitor();
-  } catch (e) { if (S.tab === 'monitor') toast(e.message, true); }
+  } catch (e) { if (S.monPending === request) toast(e.message, true); }
+  finally { if (S.monPending === request) S.monPending = null; }
 }
 function resetMonitorTimer() {
   clearInterval(S.monTimer); S.monTimer = null;
@@ -1405,8 +1453,11 @@ document.getElementById('btnSubmitGrant').onclick = async () => {
 function switchTab(tab) {
   S.tab = tab; syncTabs(); renderContent();
   if (tab === 'borrower') loadBorrower();
-  if (tab === 'monitor') { loadBorrower().then(() => { renderMonitor(); pollMonitor(); resetMonitorTimer(); }); }
-  else { clearInterval(S.monTimer); S.monTimer = null; }
+  if (tab === 'monitor') {
+    loadBorrower().then(() => {
+      if (S.tab === 'monitor') { renderMonitor(); pollMonitor(); resetMonitorTimer(); }
+    });
+  } else { clearInterval(S.monTimer); S.monTimer = null; S.monPending = null; }
 }
 document.querySelectorAll('#navTabs .tab').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
 document.querySelectorAll('.sidebar .pill').forEach(p => p.onclick = () => {
@@ -1437,7 +1488,7 @@ async function refreshState() {
     S.state = next;
     if (changed) {
       renderSidebar();
-      if (S.tab === 'detail' || S.tab === 'hosts') renderContent();
+      if (S.tab === 'detail' || S.tab === 'hosts' || S.tab === 'files') renderContent();
     }
   } catch {}
 }
