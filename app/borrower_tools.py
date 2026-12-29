@@ -198,7 +198,7 @@ def _choose_alias(suggested: str, hostname: str, port: int, user: str, host_key_
     unmanaged = _unmanaged_ssh_hosts()
     if host_key_alias:
         for item in links:
-            if item.get("host_key_alias") == host_key_alias and item["alias"] not in unmanaged:
+            if item.get("host_key_alias") == host_key_alias and item["alias"].lower() not in unmanaged:
                 return item["alias"]
     base = suggested if ALIAS_RE.fullmatch(suggested) else f"gpu-{port}"
     cur = existing.get(base)

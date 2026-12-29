@@ -14,6 +14,16 @@ import platform_compat
 
 
 class CliTests(LocalCase):
+    def test_upgrade_skips_case_insensitive_name_collision(self):
+        # 原连接码升级为双通道时，同样需要避开用户后来增加的自定义 Host。
+        cfg = self.root / ".ssh" / "config"
+        cfg.parent.mkdir()
+        cfg.write_text("Host GPU-LAB\n    HostName old.invalid\n", encoding="utf-8")
+        with patch.object(borrower_tools, "list_imported_links",
+                          return_value=[{"alias": "Gpu-Lab", "host_key_alias": "test"}]):
+            alias = borrower_tools._choose_alias("Gpu-Lab", "192.168.1.20", 24090, "tester", "test")
+        self.assertEqual(alias, "Gpu-Lab-2")
+
     def test_check_json_success(self):
         with patch.object(cli.relay_check, "check", side_effect=lambda targets: print("检查通过")), \
                 redirect_stdout(io.StringIO()) as output:

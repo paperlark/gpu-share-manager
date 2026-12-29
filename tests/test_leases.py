@@ -1,7 +1,8 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 import time
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from support import LocalCase
 import cli
@@ -52,6 +53,60 @@ class LeaseTests(LocalCase):
                 asyncio.run(self.mgr.apply_change({"unit": A, "deadline": None}, self.mgr.sessions[A], 1, 600))
             self.assertEqual(reply.result(timeout=3)["unit"], A)
         self.assertEqual(self.mgr.rows[A]["revision"], 1)
+
+    def test_concurrent_backups_keep_success_and_error_separate(self):
+        # 使用真实的双通道调度循环，替换外部网络、进程和连接码生成。
+        for u in (A, B):
+            self.record(u)
+            self.mgr.update(u, net_mode="tailscale", sealed_code="test", profile_id="test")
+
+        async def listen(callback, bind, port):
+            srv = MagicMock()
+            srv.sockets[0].getsockname.return_value = (bind, port)
+            srv.wait_closed = AsyncMock()
+            return srv
+
+        def rebuild(unit, *_):
+            if unit == B:
+                raise ValueError("B 通道失败")
+            return "test", "1234", "lab", {}
+
+        async def exercise():
+            self.mgr.listener_lock = asyncio.Lock()
+            bridges = []
+            for i, u in enumerate((A, B)):
+                info = dict(unit=u, net_mode="tailscale", deadline=None, revision=0)
+                bridges.append(asyncio.create_task(
+                    self.mgr.bridge(info, "100.64.0.1", f"100.64.0.{i+2}", 24090)))
+            try:
+                results = await asyncio.gather(
+                    *(asyncio.to_thread(self.core.attach_backup, u, "easytier") for u in (A, B)),
+                    return_exceptions=True)
+                self.assertEqual(results[0]["backup"]["unit"], A)
+                self.assertIsInstance(results[1], RuntimeError)
+                self.assertIn("B 通道失败", str(results[1]))
+                self.assertFalse(self.mgr.sessions[B].changing)
+            finally:
+                for session in self.mgr.sessions.values():
+                    session.stop.set()
+                await asyncio.gather(*bridges)
+            self.assertFalse(self.mgr.listeners)
+
+        with ExitStack() as stack:
+            def mock(obj, name, **kw):
+                return stack.enter_context(patch.object(obj, name, **kw))
+            mock(asyncio, "start_server", new=listen)
+            engine = leases.easytier_engine
+            mock(engine, "ensure_easytier_installed")
+            mock(engine, "pick_relays_for_grant")
+            mock(engine, "make_room_config", side_effect=[
+                dict(hp=port, hip="10.144.20.1", peers=[]) for port in (24101, 24102)])
+            mock(engine, "release_room_reservation")
+            mock(engine, "HostTunnel").return_value.query_stats.return_value = {}
+            mock(self.mgr, "_rebuild_dual_code", side_effect=rebuild)
+            mock(self.mgr, "_seal_et_room", return_value="test")
+            mock(self.mgr, "get_connect_code", return_value={"token": "test"})
+            asyncio.run(asyncio.wait_for(exercise(), timeout=5))
 
     def test_failed_remote_purge_keeps_history(self):
         self.record(A, "已停止")
