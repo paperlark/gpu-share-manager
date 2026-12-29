@@ -36,6 +36,7 @@ def history():
             rows[unit] = dict(
                 unit=unit, target=target, who=row["who"], purpose=row["purpose"],
                 state=row["state"], start=row["created"], extra_dirs=extra_dirs,
+                workspace_origin=row.get("workspace_origin") or hosts_store.workspace_origin(cfg),
             )
     return rows
 
@@ -72,7 +73,7 @@ class Inventory:
         unit = validate_unit(row['unit'])
         if stamp is not None and not re.fullmatch('[0-9a-f]{64}', stamp):
             raise ValueError('请重新统计文件。')
-        cfg = hosts_store.get_host(row['target'])
+        cfg = hosts_store.workspace_config(hosts_store.get_host(row['target']), row.get("workspace_origin"))
         extra_dirs = row['extra_dirs']
         payload = (
             REMOTE.read_bytes()
@@ -80,7 +81,7 @@ class Inventory:
         )
         stream = tempfile.TemporaryFile(mode='w+b', dir=hosts_store.tmp_dir())
         try:
-            cmd, env = gateway.owner_python_cmd(row["target"])
+            cmd, env = gateway.owner_python_cmd(row["target"], host_cfg=cfg)
             result = sp.run(cmd, input=payload, env=env,
                             stdout=stream, stderr=sp.DEVNULL, timeout=900,
                             **platform_compat.sp_kwargs())

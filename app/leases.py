@@ -2,6 +2,7 @@
 import asyncio
 import base64
 from concurrent.futures import Future
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import ipaddress
@@ -64,6 +65,56 @@ def data_root(target):
     return hosts_store.host_data_dir(target)
 
 
+def public_row(row):
+    """列表只展示公开状态，离线读取历史也不返回封存的连接配置。"""
+    return {k: v for k, v in row.items() if k not in (
+        "public_key", "peer_id", "sealed_profile", "sealed_code", "sealed_et_room",
+        "relay_ip", "ts_backup_peer_id", "ts_backup_bind", "workspace_origin")}
+
+
+@contextmanager
+def _host_editor(target, manager):
+    """离线命令也要遵守桌面端和后台持有的主机锁。"""
+    if manager is not None:
+        with manager.guard:
+            yield manager
+        return
+    root = data_root(target)
+    root.mkdir(parents=True, exist_ok=True)
+    with (root / "manager.lock").open("a+b") as lock:
+        try:
+            platform_compat.lock_file_nonblocking(lock)
+        except OSError as exc:
+            raise RuntimeError("该主机正由另一管理器负责，请在该管理器中修改。") from exc
+        yield Manager(root, target) if target in hosts_store.load_hosts() else None
+
+
+def edit_host(target, host, manager=None):
+    """共享写入入口。host 为 None 时移除配置，保留历史。"""
+    cfg = hosts_store.normalize_host(host) if host is not None else None
+    if cfg and cfg["id"] != target:
+        raise ValueError("主机标识不一致。")
+    with _host_editor(target, manager) as owner:
+        if owner:
+            old = hosts_store.workspace_origin(owner.config)
+            moved = cfg is None or old != hosts_store.workspace_origin(cfg)
+            if owner.has_active() and (moved or cfg["port"] != owner.config["port"]):
+                raise ValueError("该主机仍有生效中或待核实的授权，请先撤销后再移除主机或修改连接、根目录和端口。")
+            # 旧记录没有主目录快照。在变更原配置前一次性补齐，不覆盖已有快照。
+            if moved and any(not r.get("workspace_origin") for r in owner.rows.values()):
+                owner.save({u: dict(r, workspace_origin=r.get("workspace_origin") or old)
+                            for u, r in owner.rows.items()})
+        if cfg is None:
+            hosts_store.remove_host(target)
+            if manager is not None:
+                manager.stop_event.set()
+            return
+        saved = hosts_store.upsert_host(cfg)
+        if owner:
+            owner.config = saved
+        return saved
+
+
 def audit(unit, stop=False, *, target):
     """Read successful authentication events only for this service. Do not store log contents."""
     validate_unit(unit)
@@ -103,12 +154,12 @@ print(json.dumps(result))
     return json.loads(out.splitlines()[-1])
 
 
-def purge_remote(unit, extra_dirs, *, target):
+def purge_remote(unit, extra_dirs, *, target, origin=None):
     """Safely delete the remote workspace and extra directories when deleting a record."""
     validate_unit(unit)
-    cfg = gateway.target_config(target)
+    cfg = hosts_store.workspace_config(gateway.target_config(target), origin)
     payload = PROBE.read_bytes() + f"\ndispatch_auto_purge({unit!r},{extra_dirs!r},{cfg!r})\n".encode("utf-8")
-    cmd, env = gateway.owner_python_cmd(target)
+    cmd, env = gateway.owner_python_cmd(target, host_cfg=cfg)
     result = sp.run(cmd, input=payload, env=env,
                     stdout=sp.PIPE, stderr=sp.DEVNULL, timeout=300, **platform_compat.sp_kwargs())
     if result.returncode:
@@ -593,7 +644,7 @@ class Manager:
         if not row or row["state"] not in CLOSED:
             raise RuntimeError("记录状态已变化，请重新选择。")
         extra_dirs = hosts_store.resolve_row_extra_dirs(row, self.config)
-        purge_remote(unit, extra_dirs, target=self.target)
+        purge_remote(unit, extra_dirs, target=self.target, origin=row.get("workspace_origin"))
         self.delete_closed(unit, force=True)
 
     def finish(self, unit, state):
@@ -609,7 +660,7 @@ class Manager:
                 self.package(unit).unlink(missing_ok=True)
             if unit in self.delete_after:
                 extra_dirs = hosts_store.resolve_row_extra_dirs(self.rows[unit], self.config)
-                purge_remote(unit, extra_dirs, target=self.target)
+                purge_remote(unit, extra_dirs, target=self.target, origin=self.rows[unit].get("workspace_origin"))
                 self.delete_closed(unit, force=True)
         except Exception as exc:
             if not stopped and unit in self.rows and self.rows[unit]["state"] not in CLOSED:
@@ -771,6 +822,9 @@ class Manager:
             raise ValueError("这是过往工作目录的历史。请选择“全部”中的授权记录。")
         if not row.get("public_key") or not row.get("profile_id"):
             raise ValueError("该旧版记录未保存可复用凭据，请直接新建授权。")
+        hosts_store.workspace_config(self.config, row.get("workspace_origin"))
+        if row.get("net_mode") != "easytier" and row.get("port") != self.config["port"]:
+            raise ValueError("主机监听端口已变化，无法沿用原连接码。请恢复原端口或新建授权。")
         return row
 
     def grant(self, peer_ip, who, purpose, minutes, role, gpus="0", memory=24, cpu=8, share=False, *,
@@ -956,6 +1010,7 @@ class Manager:
                         et_last_blocked="",
                     )
                 self.update(unit, who=who_clean, purpose=purpose_clean, role=role, target=self.target,
+                            workspace_origin=hosts_store.workspace_origin(self.config),
                             minutes=None if unlimited else minutes, revision=0, keep_error=False, peer=peer,
                             net_mode=net_mode, fingerprint=fingerprint, device=device, gpus=gpus,
                             memory=memory, cpu=cpu, share=bool(granted_extras), extra_dirs=granted_extras,

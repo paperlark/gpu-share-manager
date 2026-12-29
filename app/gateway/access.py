@@ -53,9 +53,9 @@ def owner_args(target):
     return hosts_store.ssh_owner_args(cfg)
 
 
-def owner_python_cmd(target, extra_args=None):
+def owner_python_cmd(target, extra_args=None, *, host_cfg=None):
     """Return (argv, env) to run Python -IB - either locally (Linux local host) or via SSH."""
-    cfg = target_config(target)
+    cfg = host_cfg if host_cfg is not None else target_config(target)
     extra = [str(a) for a in (extra_args or [])]
     if hosts_store.is_local_host(cfg):
         if platform_compat.IS_WINDOWS:

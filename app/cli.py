@@ -20,7 +20,7 @@ import borrower_tools
 import daemon as daemon_mod
 import easytier_engine
 import hosts_store
-from leases import CLOSED, describe
+from leases import CLOSED, describe, edit_host, public_row
 import monitor_console
 import platform_compat
 import relay_check
@@ -122,12 +122,26 @@ def cmd_version(args):
     _out(args, data, lambda d: print(f"{d['name']} v{d['version']} ({d['platform']})  data={d['data_dir']}"))
 
 
+def _lease_rows(state, hosts):
+    # 守护进程只包含自己接管的主机。桌面端持锁时，补读这些主机的历史。
+    rows = list((state or {}).get("rows", []))
+    unavailable = hosts if state is None else [
+        h["id"] for h in state.get("hosts", []) if not h["available"]
+    ]
+    for hid in unavailable:
+        path = hosts_store.host_data_dir(hid) / "history.json"
+        if path.is_file():
+            for unit, row in json.loads(path.read_text(encoding="utf-8")).items():
+                rows.append(dict(public_row(row), unit=unit, target=hid))
+    return sorted(rows, key=lambda r: r.get("created", 0), reverse=True)
+
+
 def cmd_status(args):
     d_info = daemon_mod.probe_daemon(timeout=1.5)
     b_stat = borrower_tools.borrower_status()
     hosts = hosts_store.load_hosts()
     state = daemon_mod.daemon_request("GET", "/api/state") if d_info else None
-    active = [r for r in (state or {}).get("rows", []) if r.get("state") not in CLOSED]
+    active = [r for r in _lease_rows(state, hosts) if r.get("state") not in CLOSED]
     data = {
         "version": APP_VERSION,
         "platform": "windows" if platform_compat.IS_WINDOWS else "linux",
@@ -313,6 +327,12 @@ def cmd_remove(args):
 
 # ---------------- Host Commands ----------------
 
+def _save_probed_host(probed):
+    if daemon_mod.probe_daemon(timeout=1.0):
+        return daemon_mod.daemon_request("POST", "/api/hosts/save", {"host": probed})["host"]
+    return edit_host(probed["id"], probed)
+
+
 def cmd_host(args):
     sub = args.host_cmd
     if sub == "list":
@@ -348,12 +368,7 @@ def cmd_host(args):
             probed["port"] = int(args.port)
         if args.extra_dir:
             probed["extra_dirs"] = _parse_extra_dir_specs(args.extra_dir)
-        saved = hosts_store.upsert_host(probed)
-        if daemon_mod.probe_daemon(timeout=1.0):
-            try:
-                daemon_mod.daemon_request("POST", "/api/hosts/save", {"host": saved})
-            except Exception:
-                pass
+        saved = _save_probed_host(probed)
         res = {"host": saved, "warnings": probed.get("warnings") or []}
         def show(d):
             h = d["host"]
@@ -378,12 +393,7 @@ def cmd_host(args):
             probed["port"] = int(args.port)
         if args.extra_dir:
             probed["extra_dirs"] = _parse_extra_dir_specs(args.extra_dir)
-        saved = hosts_store.upsert_host(probed)
-        if daemon_mod.probe_daemon(timeout=1.0):
-            try:
-                daemon_mod.daemon_request("POST", "/api/hosts/save", {"host": saved})
-            except Exception:
-                pass
+        saved = _save_probed_host(probed)
         res = {"host": saved, "warnings": probed.get("warnings") or []}
         def show(d):
             h = d["host"]
@@ -411,7 +421,7 @@ def cmd_host(args):
         if daemon_mod.probe_daemon(timeout=1.5):
             res = daemon_mod.daemon_request("POST", "/api/hosts/delete", {"id": args.id})
         else:
-            hosts_store.remove_host(args.id)
+            edit_host(args.id, None)
             res = {"id": args.id}
         _out(args, res, lambda d: print(f"已移除主机：{d['id']}"))
 
@@ -552,17 +562,8 @@ def cmd_easytier(args):
 
 def cmd_list(args):
     info = daemon_mod.probe_daemon(timeout=1.5)
-    if info:
-        rows = daemon_mod.daemon_request("GET", "/api/state").get("rows", [])
-    else:
-        rows = []
-        for hid, cfg in hosts_store.load_hosts().items():
-            hf = hosts_store.host_data_dir(hid) / "history.json"
-            if hf.is_file():
-                for u, r in json.loads(hf.read_text(encoding="utf-8")).items():
-                    rr = dict(r, unit=u, target=hid)
-                    rows.append(rr)
-        rows.sort(key=lambda r: r.get("created", 0), reverse=True)
+    state = daemon_mod.daemon_request("GET", "/api/state") if info else None
+    rows = _lease_rows(state, hosts_store.load_hosts())
     if args.active:
         rows = [r for r in rows if r.get("state") not in CLOSED]
     def show(d):

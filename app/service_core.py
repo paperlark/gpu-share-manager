@@ -8,7 +8,7 @@ import borrower_tools
 import easytier_engine
 import file_console
 import hosts_store
-from leases import CLOSED, Manager, data_root, describe, validate_unit
+from leases import CLOSED, Manager, data_root, describe, edit_host, public_row, validate_unit
 import monitor_console
 import platform_compat
 from request_info import (
@@ -168,9 +168,8 @@ class ServiceCore:
                     et_live_units.append(unit)
             et_stats_map = {u: manager.get_et_live_stats(u) for u in et_live_units}
             for unit, row, is_changing in snap_items:
-                public = {k: v for k, v in row.items() if k not in (
-                    "public_key", "peer_id", "sealed_profile", "sealed_code", "sealed_et_room",
-                    "relay_ip", "ts_backup_peer_id", "ts_backup_bind")}
+                public = public_row(row)
+                workspace = row.get("workspace_origin") or cfg
                 pid = str(row.get("peer_id") or "")
                 alias = aliases.get(pid, "").strip()
                 if alias:
@@ -189,8 +188,8 @@ class ServiceCore:
                     unit=unit,
                     target=target,
                     host_label=cfg.get("label", target),
-                    host_home=cfg.get("home", ""),
-                    workspace_root=cfg.get("workspace_root", cfg.get("home", "")),
+                    host_home=workspace["home"],
+                    workspace_root=workspace["workspace_root"],
                     extra_dirs=row_extras,
                     host_port=cfg.get("port", 24090),
                     gpu_model=cfg.get("gpu_model", ""),
@@ -294,31 +293,20 @@ class ServiceCore:
         normalized = hosts_store.normalize_host(raw_host)
         hid = normalized["id"]
         with self._lock:
-            mgr = self.managers.get(hid)
-            if mgr and mgr.has_active():
-                old_cfg = mgr.config
-                for immutable in ("transport", "ssh_host", "ssh_config", "user", "home", "workspace_root", "port"):
-                    if old_cfg.get(immutable) != normalized.get(immutable):
-                        raise ValueError("该主机当前有生效中的授权，请先撤销后再修改连接模式、SSH 地址、用户名、根目录或端口。")
-        hosts_store.upsert_host(normalized)
-        with self._lock:
-            if hid in self.managers:
-                self.managers[hid].reload_config()
-        self.attach_hosts()
+            edit_host(hid, normalized, self.managers.get(hid))
+            self.attach_hosts()
         return {"id": hid, "host": normalized, "state": self.get_state()}
 
     def delete_host(self, hid: str) -> dict:
         hid = hosts_store.validate_host_id(str(hid or ""))
         with self._lock:
+            edit_host(hid, None, self.managers.get(hid))
             if hid in self.managers:
-                if self.managers[hid].has_active():
-                    raise ValueError("该主机仍有生效中或待核实的授权，请先撤销后再移除主机。")
                 m = self.managers.pop(hid)
                 m.shutdown()
                 lk = self.locks.pop(hid, None)
                 if lk:
                     lk.close()
-        hosts_store.remove_host(hid)
         return {"id": hid, "state": self.get_state()}
 
     def refresh_host_gpus(self, hid: str) -> dict:

@@ -39,7 +39,7 @@ def main():
     import ssh_scanner
     import updater
     from version import APP_VERSION, GITHUB_REPO
-    from leases import Manager, data_root, describe, CLOSED
+    from leases import Manager, data_root, describe, edit_host, public_row, CLOSED
     from request_info import (
         tailscale_devices, lan_interfaces, check_tailscale_peer, validate_lan_pair,
         load_device_aliases, save_device_alias, is_generic_peer_host,
@@ -101,9 +101,8 @@ def main():
                     et_live_units.append(unit)
             et_stats_map = {u: manager.get_et_live_stats(u) for u in et_live_units}
             for unit, row, is_changing in snap_items:
-                public = {k: v for k, v in row.items() if k not in (
-                    "public_key", "peer_id", "sealed_profile", "sealed_code", "sealed_et_room",
-                    "relay_ip", "ts_backup_peer_id", "ts_backup_bind")}
+                public = public_row(row)
+                workspace = row.get("workspace_origin") or cfg
                 pid = str(row.get("peer_id") or "")
                 alias = aliases.get(pid, "").strip()
                 if alias:
@@ -122,8 +121,8 @@ def main():
                     unit=unit,
                     target=target,
                     host_label=cfg.get("label", target),
-                    host_home=cfg.get("home", ""),
-                    workspace_root=cfg.get("workspace_root", cfg.get("home", "")),
+                    host_home=workspace["home"],
+                    workspace_root=workspace["workspace_root"],
                     extra_dirs=row_extras,
                     host_port=cfg.get("port", 24090),
                     gpu_model=cfg.get("gpu_model", ""),
@@ -396,30 +395,21 @@ def main():
                     raw_host = data["host"]
                     normalized = hosts_store.normalize_host(raw_host)
                     hid = normalized["id"]
-                    if hid in managers and managers[hid].has_active():
-                        old_cfg = managers[hid].config
-                        for immutable in ("transport", "ssh_host", "ssh_config", "user", "home", "workspace_root", "port"):
-                            if old_cfg.get(immutable) != normalized.get(immutable):
-                                raise ValueError("该主机当前有生效中的授权，请先撤销后再修改连接模式、SSH 地址、用户名、根目录或端口（别名、卡池与监控目录可随时修改）。")
-                    hosts_store.upsert_host(normalized)
-                    if hid in managers:
-                        managers[hid].reload_config()
-                    else:
+                    edit_host(hid, normalized, managers.get(hid))
+                    if hid not in managers:
                         attach()
                     refresh()
                     send("host_saved", id=hid)
                     continue
                 if op == "delete_host":
                     hid = hosts_store.validate_host_id(str(data.get("id") or ""))
+                    edit_host(hid, None, managers.get(hid))
                     if hid in managers:
-                        if managers[hid].has_active():
-                            raise ValueError("该主机仍有生效中或待核实的授权，请先撤销后再移除主机。")
                         m = managers.pop(hid)
                         m.shutdown()
                         lk = locks.pop(hid, None)
                         if lk:
                             lk.close()
-                    hosts_store.remove_host(hid)
                     refresh()
                     send("host_deleted", id=hid)
                     continue

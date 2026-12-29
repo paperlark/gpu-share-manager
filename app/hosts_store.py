@@ -318,6 +318,21 @@ def is_local_host(host_cfg: dict) -> bool:
     return isinstance(host_cfg, dict) and str(host_cfg.get("transport") or "ssh").strip().lower() == "local"
 
 
+def workspace_origin(cfg: dict) -> dict:
+    """记录授权创建时的主机与目录，保留相对 SSH 配置路径，支持便携迁移。"""
+    return {k: cfg[k] for k in ("transport", "ssh_host", "ssh_config", "user", "home", "workspace_root")}
+
+
+def workspace_config(cfg: dict, origin: dict) -> dict:
+    if not origin:
+        return cfg
+    # 同一主机上可以更换新授权的工作根目录，旧授权仍按原路径核对。
+    original = dict(cfg, workspace_root=origin["workspace_root"])
+    if workspace_origin(original) != origin:
+        raise ValueError("当前连接配置与授权原主机不符，请恢复原主机配置后再操作。")
+    return original
+
+
 def normalize_host(raw: dict) -> dict:
     if not isinstance(raw, dict):
         raise ValueError("主机配置格式无效。")

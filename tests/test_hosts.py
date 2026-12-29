@@ -1,0 +1,92 @@
+from contextlib import redirect_stdout
+import io
+import json
+from unittest.mock import patch
+
+from support import LocalCase
+import cli
+import file_console
+import hosts_store
+import leases
+import ssh_scanner
+
+
+UNIT = "gpu-lease-aaaaaaaaaaaaaaaa"
+
+
+class HostTests(LocalCase):
+    def record(self, state="已停止"):
+        self.mgr.update(UNIT, who="示例", purpose="test", state=state, created=1, target="lab",
+                        port=24090, net_mode="lan", peer="*", public_key="test", profile_id="test")
+
+    def test_cli_does_not_write_before_daemon_accepts(self):
+        self.add_manager()
+        self.record("使用中")
+        def request(method, path, payload):
+            self.assertEqual(path, "/api/hosts/save")
+            return self.core.save_host(payload["host"])
+        with patch.object(cli.daemon_mod, "probe_daemon", return_value={"port": 24088}), \
+                patch.object(cli.daemon_mod, "daemon_request", side_effect=request), \
+                patch.object(ssh_scanner, "probe_ssh_host", return_value=dict(self.host, ssh_host="other")):
+            args = cli.build_parser().parse_args(["host", "add", "other", "--id", "lab", "--port", "24222"])
+            with self.assertRaisesRegex(ValueError, "生效中"):
+                cli.cmd_host(args)
+        self.assertEqual(hosts_store.get_host("lab"), self.mgr.config)
+        self.assertEqual(self.mgr.config["ssh_host"], "lab")
+
+    def test_cli_cannot_remove_host_held_by_desktop(self):
+        self.add_manager()
+        args = cli.build_parser().parse_args(["host", "remove", "lab"])
+        with self.assertRaisesRegex(RuntimeError, "管理器"):
+            cli.cmd_host(args)
+        self.assertIn("lab", hosts_store.load_hosts())
+
+    def test_change_workspace_preserves_old_directory_for_scan_and_delete(self):
+        self.add_manager()
+        self.record()
+        self.core.save_host(dict(self.host, workspace_root="/new"))
+        self.assertEqual(self.core.get_state()["rows"][0]["workspace_root"], "/work")
+        row = file_console.history()[UNIT]
+        with patch.object(leases.gateway, "owner_python_cmd", return_value=([], None)), \
+                patch("file_console.sp.run") as run:
+            run.return_value.returncode = 1
+            with self.assertRaises(ValueError):
+                file_console.Inventory().query(row)
+            self.assertIn(b"'workspace_root': '/work'", run.call_args.kwargs["input"].splitlines()[-1])
+            with self.assertRaises(RuntimeError):
+                self.mgr.purge_and_delete(UNIT)
+            self.assertIn(b"'workspace_root': '/work'", run.call_args.kwargs["input"].splitlines()[-1])
+        self.assertIn(UNIT, self.mgr.snapshot())
+
+    def test_reusing_host_id_does_not_clean_up_on_another_machine(self):
+        self.add_manager()
+        self.record()
+        self.core.delete_host("lab")
+        self.core.save_host(dict(self.host, ssh_host="replacement"))
+        with patch.object(leases.gateway, "owner_python_cmd") as remote:
+            with self.assertRaisesRegex(ValueError, "原主机"):
+                self.core.managers["lab"].purge_and_delete(UNIT)
+            remote.assert_not_called()
+
+    def test_reopen_checks_saved_endpoint(self):
+        self.add_manager()
+        self.record()
+        self.assertEqual(self.mgr.reopen_check(UNIT)["port"], 24090)
+        self.core.save_host(dict(self.host, port=24100))
+        with self.assertRaisesRegex(ValueError, "端口"):
+            self.mgr.reopen_check(UNIT)
+        # EasyTier 的连接码使用独立隧道端口，不受主机监听端口变化影响。
+        self.mgr.update(UNIT, net_mode="easytier")
+        self.assertEqual(self.mgr.reopen_check(UNIT)["net_mode"], "easytier")
+
+    def test_cli_history_when_another_manager_owns_the_host(self):
+        self.add_manager()
+        self.record()
+        state = {"rows": [], "hosts": [{"id": "lab", "available": False}]}
+        with patch.object(cli.daemon_mod, "probe_daemon", return_value={"port": 24088}), \
+                patch.object(cli.daemon_mod, "daemon_request", return_value=state), \
+                redirect_stdout(io.StringIO()) as buf:
+            cli.main(["list", "--json"])
+        rows = json.loads(buf.getvalue())
+        self.assertEqual([r["unit"] for r in rows], [UNIT])
+        self.assertNotIn("public_key", rows[0])
