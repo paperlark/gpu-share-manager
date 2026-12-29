@@ -53,6 +53,11 @@ while [ $# -gt 0 ]; do
     esac
 done
 
+if [ ! -f "$SCRIPT_DIR/app/cli.py" ] || [ ! -f "$SCRIPT_DIR/bin/gpu-share" ]; then
+    echo "错误：缺少程序文件，请解压完整的 Linux 发布包后运行 install.sh。" >&2
+    exit 1
+fi
+
 if [ "$(id -u)" -eq 0 ]; then
     echo "提示：请使用普通 Linux 用户运行 ./install.sh（缺少系统依赖时脚本会自动调用 sudo 安装）。" >&2
     exit 1
@@ -221,9 +226,19 @@ fi
 INSTALL_DIR="$("$PY_BIN" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$INSTALL_DIR")"
 BIN_DIR="$("$PY_BIN" -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$BIN_DIR")"
 
-if [ "$INSTALL_DIR" = "/" ] || [ "$INSTALL_DIR" = "$HOME" ]; then
+if [ "$INSTALL_DIR" -ef / ] || [ "$INSTALL_DIR" -ef "$HOME" ]; then
     echo "错误：安装目录不能为根目录或用户主目录本身，请指定独立子目录。" >&2
     exit 1
+fi
+
+# 先确认是本程序的旧安装，避免把其他项目的 app、docs 当成可替换目录。
+if [ "$SCRIPT_DIR" != "$INSTALL_DIR" ] && { [ ! -f "$INSTALL_DIR/app/cli.py" ] || [ ! -f "$INSTALL_DIR/bin/gpu-share" ]; }; then
+    for entry in app docs bin/gpu-share easytier README.md LICENSE gpu-share.svg; do
+        if [ -e "$INSTALL_DIR/$entry" ] || [ -L "$INSTALL_DIR/$entry" ]; then
+            echo "错误：目标目录包含其他项目文件 $entry，请选择独立的安装目录。" >&2
+            exit 1
+        fi
+    done
 fi
 
 # Check active leases before stopping an existing daemon during upgrade

@@ -52,10 +52,9 @@ public static class UninstallerProgram {
     }
 
     static bool LooksLikeInstallDir(string fullDir) {
-        return File.Exists(Path.Combine(fullDir, ExeName))
-            || File.Exists(Path.Combine(fullDir, "gpu-share.cmd"))
-            || File.Exists(Path.Combine(fullDir, "app", "cli.py"))
-            || File.Exists(Path.Combine(fullDir, "uninstall.exe"));
+        return File.Exists(Path.Combine(fullDir, "app", "cli.py"))
+            && (File.Exists(Path.Combine(fullDir, ExeName))
+                || File.Exists(Path.Combine(fullDir, "gpu-share.cmd")));
     }
 
     static bool IsFileLocked(string filePath) {
@@ -306,7 +305,12 @@ public static class UninstallerProgram {
         result.RegRemoved = RemoveUninstallRegIfMatching(fullDir);
 
         progress(68, "正在删除程序文件与内置 Python 运行时…");
-        foreach (string relFile in new[] { ExeName, "gpu-share.cmd", "LICENSE", "README.md" }) {
+        // 仅移除 Windows 安装包附带的说明，保留用户自己的 README 和编号笔记。
+        foreach (string relFile in new[] {
+            ExeName, "gpu-share.cmd", "LICENSE", "00 快速上手与便携迁移.md",
+            "01 自用教程｜在家连接和给别人开通.md", "02 他用教程｜发给借用人和他的AI.md",
+            "03 组内多机共享设计.md"
+        }) {
             string p = Path.Combine(fullDir, relFile);
             if (File.Exists(p)) {
                 try { DeleteFileWithRetry(p); } catch (Exception ex) {
@@ -314,15 +318,6 @@ public static class UninstallerProgram {
                 }
             }
         }
-        try {
-            foreach (string md in Directory.GetFiles(fullDir, "*.md")) {
-                string name = Path.GetFileName(md);
-                if (Regex.IsMatch(name, @"^0[0-9]\s")) {
-                    try { DeleteFileWithRetry(md, 3, 150); } catch { }
-                }
-            }
-        } catch { }
-
         foreach (string relDir in new[] { "app", "python", "easytier" }) {
             string d = Path.Combine(fullDir, relDir);
             if (Directory.Exists(d)) {

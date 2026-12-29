@@ -107,7 +107,8 @@ public static class InstallerProgram {
         if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase)) return true;
         string win = Environment.GetFolderPath(Environment.SpecialFolder.Windows).TrimEnd('\\');
         if (full.StartsWith(win, StringComparison.OrdinalIgnoreCase)) return true;
-        return false;
+        return string.Equals(full, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile).TrimEnd('\\'),
+                             StringComparison.OrdinalIgnoreCase);
     }
 
     static bool IsTargetRunning(string installDir) {
@@ -151,7 +152,7 @@ public static class InstallerProgram {
 
         progress(5, "正在检查目标目录与权限…");
         Directory.CreateDirectory(fullDir);
-        string probe = Path.Combine(fullDir, ".install-write-test.tmp");
+        string probe = Path.Combine(fullDir, Path.GetRandomFileName());
         try {
             File.WriteAllText(probe, "ok");
             File.Delete(probe);
@@ -165,14 +166,30 @@ public static class InstallerProgram {
 
         string rootWithSep = fullDir.EndsWith("\\") ? fullDir : (fullDir + "\\");
         string pyDir = Path.Combine(fullDir, "python");
-        if (Directory.Exists(pyDir)) {
-            progress(8, "正在清理旧版内置 Python 运行时…");
-            try { Directory.Delete(pyDir, true); } catch { }
-        }
         using (Stream res = Assembly.GetExecutingAssembly().GetManifestResourceStream("payload.zip")) {
             if (res == null) throw new InvalidOperationException("安装包资源缺失，请重新下载安装包。");
             using (var zip = new ZipArchive(res, ZipArchiveMode.Read)) {
                 var entries = zip.Entries.Where(e => !string.IsNullOrEmpty(e.Name)).ToList();
+                var names = new HashSet<string>(entries.Select(e => e.FullName.Replace('/', '\\')), StringComparer.OrdinalIgnoreCase);
+                if (!names.Contains(ExeName) || !names.Contains(@"app\cli.py"))
+                    throw new InvalidOperationException("安装包文件不完整，请重新下载安装包。");
+                bool upgrading = File.Exists(Path.Combine(fullDir, ExeName))
+                    && File.Exists(Path.Combine(fullDir, "app", "cli.py"));
+                // 首次安装若会覆盖同名文件或目录，先停止，保留用户已有内容。
+                if (!upgrading) {
+                    foreach (var item in names.Select(n => n.Split('\\')[0]).Distinct(StringComparer.OrdinalIgnoreCase)) {
+                        if (item.Equals("data", StringComparison.OrdinalIgnoreCase)) continue;
+                        var dest = Path.Combine(fullDir, item);
+                        if (Directory.Exists(dest) || File.Exists(dest))
+                            throw new InvalidOperationException("目标目录已有同名内容 " + item + "，请另选独立的安装目录。");
+                    }
+                }
+                if (upgrading && Directory.Exists(pyDir) && names.Contains(@"python\python.exe")) {
+                    if (!File.Exists(Path.Combine(pyDir, "python.exe")) && Directory.EnumerateFileSystemEntries(pyDir).Any())
+                        throw new InvalidOperationException("无法确认 python 目录属于旧版运行时，已停止升级。");
+                    progress(8, "正在清理旧版内置 Python 运行时…");
+                    Directory.Delete(pyDir, true);
+                }
                 int total = Math.Max(1, entries.Count);
                 int done = 0;
                 foreach (var entry in entries) {

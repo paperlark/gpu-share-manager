@@ -26,6 +26,12 @@ if command -v python3 >/dev/null 2>&1; then
     BIN_DIR="$(python3 -c 'import os,sys; print(os.path.abspath(os.path.expanduser(sys.argv[1])))' "$BIN_DIR")"
 fi
 
+if [ ! -d "$INSTALL_DIR" ] || [ "$INSTALL_DIR" -ef / ] || [ "$INSTALL_DIR" -ef "$HOME" ] \
+   || [ ! -f "$INSTALL_DIR/bin/gpu-share" ] || [ ! -f "$INSTALL_DIR/app/cli.py" ]; then
+    echo "错误：未在目标目录确认 GPU 共享管理器安装文件，已中止卸载。" >&2
+    exit 1
+fi
+
 if [ -x "$INSTALL_DIR/bin/gpu-share" ] && [ -f "$INSTALL_DIR/data/daemon.json" ]; then
     ACTIVE_COUNT="$("$INSTALL_DIR/bin/gpu-share" --data-dir "$INSTALL_DIR/data" status --json 2>/dev/null \
         | python3 -c 'import json,sys; d=json.load(sys.stdin); print(d.get("active_leases", 0))' 2>/dev/null || echo 0)"
@@ -123,11 +129,16 @@ if [ -n "$CLEANED_RC_FILES" ]; then
     echo "已从以下文件移除 gpu-share PATH 环境变量：$(printf '%s' "$CLEANED_RC_FILES" | tr '\n' ' ')"
 fi
 
+rm -rf -- "$INSTALL_DIR/app" "$INSTALL_DIR/docs" "$INSTALL_DIR/easytier"
+rm -f -- "$INSTALL_DIR/bin/gpu-share" "$INSTALL_DIR/gpu-share.svg" "$INSTALL_DIR/LICENSE" "$INSTALL_DIR/README.md" "$INSTALL_DIR/.path_rc_files"
+rmdir -- "$INSTALL_DIR/bin" 2>/dev/null || true
 if [ "$PURGE_DATA" -eq 1 ]; then
-    rm -rf "$INSTALL_DIR"
+    # --purge-data 只清理程序数据，保留用户放在安装目录中的其他内容。
+    rm -rf -- "$INSTALL_DIR/data"
+    rm -f -- "$INSTALL_DIR/uninstall.sh"
+    rmdir -- "$INSTALL_DIR" 2>/dev/null || true
     echo "已卸载 GPU 共享管理器并清空数据目录：$INSTALL_DIR"
 else
-    rm -rf "$INSTALL_DIR/app" "$INSTALL_DIR/bin" "$INSTALL_DIR/docs" "$INSTALL_DIR/easytier" "$INSTALL_DIR/gpu-share.svg" "$INSTALL_DIR/LICENSE" "$INSTALL_DIR/README.md" "$INSTALL_DIR/.path_rc_files"
     echo "已卸载 GPU 共享管理器程序文件；你的数据目录保留在：$INSTALL_DIR/data"
-    echo "如需彻底清除数据，可手动删除 $INSTALL_DIR 或加 --purge-data 参数。"
+    echo "如需清除保留的数据，请核对后手动删除 $INSTALL_DIR/data。"
 fi
