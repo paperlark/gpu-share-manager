@@ -313,7 +313,7 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
       <div class="field">
         <label>CPU 核数上限（0 为不限）</label>
         <select id="gCpu">
-          <option value="8" selected>8 核</option><option value="4">4 核</option>
+          <option value="8" selected>8 核</option><option value="4">4 核</option><option value="2">2 核</option>
           <option value="12">12 核</option><option value="16">16 核</option>
           <option value="24">24 核</option><option value="32">32 核</option><option value="0">不额外限制</option>
         </select>
@@ -723,7 +723,7 @@ function renderDetail() {
         <div class="muted" style="margin-top:3px">${esc(row.host_label)} · ${esc(row.purpose)} · ${row.transport === 'local' ? '本机直跑' : 'SSH 中转'}</div>
       </div>
       <div style="display:flex;align-items:center;gap:8px">
-        ${!row.archived ? `<button class="btn btn-sm" onclick="promptRenameLease('${esc(row.unit)}', '${esc(row.who)}', '${esc(row.purpose)}')">编辑备注</button>` : ''}
+        ${!row.archived ? `<button class="btn btn-sm" onclick="promptRenameLease('${esc(row.unit)}')">编辑备注</button>` : ''}
         <span class="badge ${badgeCls}" style="font-size:13px;padding:4px 10px">${esc(row.state)}</span>
       </div>
     </div>
@@ -748,7 +748,7 @@ function renderDetail() {
     </div>
     ${cachedCode ? `<div class="code-box">${esc(cachedCode.token)}</div>` : ''}
     <div class="kv-grid">
-      <div class="kv"><div class="kv-k">来源设备与通道${!row.archived && row.can_rename_device ? ` <button class="btn btn-sm" style="margin-left:6px;padding:1px 7px;font-size:11px" onclick="promptRenameDevice('${esc(row.unit)}', '${esc(row.device_alias || row.who || '')}')">${row.device_alias ? '改别名' : '设别名'}</button>` : ''}</div><div class="kv-v">${esc(row.device || '—')} · ${esc(row.peer || '')} (${row.net_mode === 'easytier' ? ('EasyTier' + (row.et_tunnel && row.et_tunnel.label ? ' · ' + row.et_tunnel.label : '')) : (row.net_mode === 'lan' ? '局域网直连' : 'Tailscale')})${row.backup_mode === 'tailscale' ? ` · <span class="badge badge-ok">Tailscale 备用：${esc(row.ts_backup_device || row.ts_backup_peer || '')}${row.ts_same_machine === true ? ' ✓同机' : (row.ts_same_machine === false ? ' ⚠非同机' : '')}</span>` : (row.backup_mode === 'easytier' ? ` · <span class="badge badge-ok">EasyTier 加速${row.et_tunnel && row.et_tunnel.label ? ' (' + esc(row.et_tunnel.label) + ')' : ''}${row.ts_same_machine === true ? ' ✓同机' : ''}</span>` : '')}${row.et_blocked_count ? ` · <span style="color:var(--danger)">已拦截 ${row.et_blocked_count} 次他机接入 (${esc(row.et_last_blocked || '')})</span>` : ''}</div></div>
+      <div class="kv"><div class="kv-k">来源设备与通道${!row.archived && row.can_rename_device ? ` <button class="btn btn-sm" style="margin-left:6px;padding:1px 7px;font-size:11px" onclick="promptRenameDevice('${esc(row.unit)}')">${row.device_alias ? '改别名' : '设别名'}</button>` : ''}</div><div class="kv-v">${esc(row.device || '—')} · ${esc(row.peer || '')} (${row.net_mode === 'easytier' ? ('EasyTier' + (row.et_tunnel && row.et_tunnel.label ? ' · ' + row.et_tunnel.label : '')) : (row.net_mode === 'lan' ? '局域网直连' : 'Tailscale')})${row.backup_mode === 'tailscale' ? ` · <span class="badge badge-ok">Tailscale 备用：${esc(row.ts_backup_device || row.ts_backup_peer || '')}${row.ts_same_machine === true ? ' ✓同机' : (row.ts_same_machine === false ? ' ⚠非同机' : '')}</span>` : (row.backup_mode === 'easytier' ? ` · <span class="badge badge-ok">EasyTier 加速${row.et_tunnel && row.et_tunnel.label ? ' (' + esc(row.et_tunnel.label) + ')' : ''}${row.ts_same_machine === true ? ' ✓同机' : ''}</span>` : '')}${row.et_blocked_count ? ` · <span style="color:var(--danger)">已拦截 ${row.et_blocked_count} 次他机接入 (${esc(row.et_last_blocked || '')})</span>` : ''}</div></div>
       <div class="kv"><div class="kv-k">目录范围</div><div class="kv-v">${esc(extrasTxt)}</div></div>
       <div class="kv"><div class="kv-k">组机隔离目录</div><div class="kv-v">${esc(row.workspace_root)}/${esc(row.unit)}</div></div>
       <div class="kv"><div class="kv-k">最近成功登录</div><div class="kv-v">${row.used ? fmtTime(row.used) : '未见成功登录（首次登录后才建目录）'}</div></div>
@@ -758,19 +758,23 @@ function renderDetail() {
   </div>`;
 }
 
-async function promptRenameLease(unit, curWho, curPurpose) {
-  const who = prompt('修改使用人 / 备注名（1-32 字）：', curWho || '');
+async function promptRenameLease(unit) {
+  const row = S.state.rows.find(r => r.unit === unit);
+  if (!row) return;
+  const who = prompt('修改使用人 / 备注名（1-32 字）：', row.who || '');
   if (who === null) return;
   if (!who.trim()) return toast('使用人名称不能为空', true);
-  const purpose = prompt('修改用途说明（可选，留空保持默认）：', curPurpose || '');
+  const purpose = prompt('修改用途说明（可选，留空保持默认）：', row.purpose || '');
   if (purpose === null) return;
   try {
     const res = await api('POST', '/api/leases/rename', { unit, who: who.trim(), purpose: purpose.trim() });
     S.state = res.state; renderSidebar(); renderDetail(); toast('备注已更新');
   } catch (e) { toast(e.message, true); }
 }
-async function promptRenameDevice(unit, curAlias) {
-  const alias = prompt('修改该 Tailscale 设备的本地别名（留空恢复默认）：', curAlias || '');
+async function promptRenameDevice(unit) {
+  const row = S.state.rows.find(r => r.unit === unit);
+  if (!row) return;
+  const alias = prompt('修改该 Tailscale 设备的本地别名（留空恢复默认）：', row.device_alias || row.who || '');
   if (alias === null) return;
   try {
     const res = await api('POST', '/api/peers/alias', { unit, alias: alias.trim() });
@@ -810,11 +814,16 @@ async function fetchAndCopyCode(unit) {
     await copyText(res.token, `已复制加密连接码 (#${res.short4 || ''})，发给对方一键导入即可`);
   } catch (e) { toast(e.message, true); }
 }
+function parseMinutes(value) {
+  // 先校验整段输入，避免把 0.5 截成表示不过期的 0。
+  const text = String(value).trim();
+  return /^\d+$/.test(text) && Number(text) <= 525600 ? Number(text) : null;
+}
 async function promptExtend(unit, rev) {
   const ans = prompt('输入要延长的分钟数（例如 60；输入 0 改为不过期）：', '60');
   if (ans === null) return;
-  const n = parseInt(ans.trim(), 10);
-  if (isNaN(n) || n < 0 || n > 525600) return toast('请输入 0 至 525600 之间的整数', true);
+  const n = parseMinutes(ans);
+  if (n === null) return toast('请输入 0 至 525600 之间的整数', true);
   try {
     const res = await api('POST', '/api/leases/adjust', { unit, revision: rev, minutes: n, unlimited: n === 0 });
     S.state = res.state; renderSidebar(); renderDetail(); toast('有效期已更新');
@@ -1570,9 +1579,10 @@ function renderHosts() {
         <td><span class="badge ${h.transport==='local'?'badge-ok':'badge-accent'}">${h.transport==='local'?'本机直跑':'SSH:'+esc(h.ssh_host)}</span></td>
         <td>${h.port}</td>
         <td>${(h.enabled_gpus||[]).map(i=>'GPU '+i).join(', ')}<div class="muted">${esc(h.gpu_model || '')}</div></td>
-        <td>${h.active_count ? `<span class="badge badge-ok">${h.active_count} 条使用中</span>` : '<span class="muted">空闲</span>'}</td>
+        <td>${h.available === false ? '<span class="badge badge-warn">未接管</span>' :
+          h.active_count ? `<span class="badge badge-ok">${h.active_count} 条使用中</span>` : '<span class="muted">空闲</span>'}</td>
         <td>
-          <button class="btn btn-sm btn-primary" onclick="openGrantModal(null, '${esc(h.id)}')">新建授权</button>
+          <button class="btn btn-sm btn-primary" onclick="openGrantModal(null, '${esc(h.id)}')" ${h.available === false ? 'disabled' : ''}>新建授权</button>
           <button class="btn btn-sm" onclick="refreshHostGpus('${esc(h.id)}')">刷新显卡</button>
           <button class="btn btn-sm" onclick="openHostEditorById('${esc(h.id)}')">编辑</button>
           <button class="btn btn-sm btn-danger" onclick="deleteHost('${esc(h.id)}')">移除</button>
@@ -1654,13 +1664,14 @@ function renderHostGpuPool(count, enabled, inv) {
   for (const i of ids) {
     const info = (inv || []).find(x => Number(x.index) === i);
     const lbl = info ? `GPU ${i} · ${info.name}` : `GPU ${i}`;
-    html += `<label class="check-chip"><input type="checkbox" value="${i}" ${set.size ? (set.has(i) ? 'checked' : '') : 'checked'}> ${esc(lbl)}</label>`;
+    html += `<label class="check-chip"><input type="checkbox" value="${i}" ${enabled == null || set.has(i) ? 'checked' : ''}> ${esc(lbl)}</label>`;
   }
   el.innerHTML = html;
 }
 function addExtraDirRow(ed = {}) {
   const wrap = document.getElementById('hExtraList');
   const div = document.createElement('div');
+  if (ed.id) div.dataset.id = ed.id;
   div.style.cssText = 'display:grid;grid-template-columns:130px 1fr auto auto;gap:6px;align-items:center';
   div.innerHTML = `<input class="ed-name" placeholder="显示名如 Share" value="${esc(ed.name || ed.id || '')}" style="padding:7px;border:1px solid var(--border);border-radius:7px;background:var(--surface2)">
     <input class="ed-path" placeholder="Linux 绝对路径如 /data/alice" value="${esc(ed.path || '')}" style="padding:7px;border:1px solid var(--border);border-radius:7px;background:var(--surface2)">
@@ -1702,12 +1713,16 @@ document.getElementById('hTransport').onchange = e => {
 };
 document.getElementById('hGpuCount').onchange = e => {
   const n = Math.max(1, Math.min(16, parseInt(e.target.value || '1', 10)));
-  renderHostGpuPool(n, null, S.editingHost ? S.editingHost.gpu_inventory : []);
+  const cards = [...document.querySelectorAll('#hEnabledGpus input')];
+  const selected = cards.filter(x => x.checked).map(x => Number(x.value));
+  // 仅原先全选时自动纳入新增显卡，受限卡池没有交集时留给机主重新勾选。
+  renderHostGpuPool(n, selected.length === cards.length ? null : selected, S.editingHost?.gpu_inventory);
 };
 document.getElementById('btnAddExtraRow').onclick = () => addExtraDirRow();
 document.getElementById('btnSaveHost').onclick = async () => {
   const enabled = [...document.querySelectorAll('#hEnabledGpus input:checked')].map(x => parseInt(x.value, 10));
   const extras = [...document.querySelectorAll('#hExtraList > div')].map(row => ({
+    id: row.dataset.id,
     name: row.querySelector('.ed-name').value.trim(),
     path: row.querySelector('.ed-path').value.trim(),
     require_mount: row.querySelector('.ed-mount').checked,
@@ -1868,15 +1883,21 @@ gpu-share monitor --host mygpu --watch 3           # 实时显卡监控（借用
 
 // ---------------- Grant Modal ----------------
 async function openGrantModal(reopenUnit = null, preferHostId = null) {
-  const hosts = (S.state && S.state.hosts) || [];
-  if (!hosts.length) {
+  const configured = S.state?.hosts || [];
+  if (!configured.length) {
     toast('请先在「主机管理」添加至少一台主机', true);
     switchTab('hosts'); return;
   }
-  S.grantSource = reopenUnit;
+  const hosts = configured.filter(h => h.available !== false);
   const reopenRow = reopenUnit ? S.state.rows.find(r => r.unit === reopenUnit) : null;
+  if (reopenUnit && !reopenRow) return toast('原授权记录已不存在，请刷新后重试', true);
+  const target = reopenRow ? reopenRow.target : preferHostId;
+  if (!hosts.length || (target && !hosts.some(h => h.id === target))) {
+    return toast('主机不可用或尚未接管，请检查「主机管理」', true);
+  }
+  S.grantSource = reopenUnit;
   document.getElementById('grantModalTitle').textContent = reopenRow ? `重新开通 · ${reopenRow.who}` : '新建 GPU 授权';
-  const wantHost = reopenRow ? reopenRow.target : (preferHostId || S.lastSavedHostId || hosts[0].id);
+  const wantHost = target || S.lastSavedHostId;
   if (!reopenRow) S.lastSavedHostId = null;
   const chosenHost = hosts.some(h => h.id === wantHost) ? wantHost : hosts[0].id;
   const hSel = document.getElementById('gHost');
@@ -1907,8 +1928,13 @@ async function openGrantModal(reopenUnit = null, preferHostId = null) {
   }
   populateHostGrantOptions(reopenRow);
   document.getElementById('gRole').value = reopenRow ? reopenRow.role : '外借';
+  document.getElementById('gRole').dataset.suggested = '外借';
   document.getElementById('gWho').value = reopenRow ? reopenRow.who : '';
+  document.getElementById('gWho').dataset.suggested = '';
   document.getElementById('gPurpose').value = reopenRow ? reopenRow.purpose : '';
+  document.getElementById('gMem').value = String(reopenRow?.memory ?? 24);
+  document.getElementById('gCpu').value = String(reopenRow?.cpu ?? 8);
+  document.getElementById('gLanPeer').value = '';
   document.getElementById('gMinutes').value = (reopenRow && reopenRow.minutes) ? reopenRow.minutes : 120;
   document.getElementById('gUnlimited').checked = !!(reopenRow && reopenRow.expires == null);
   document.getElementById('gMinutes').disabled = document.getElementById('gUnlimited').checked;
@@ -1923,8 +1949,8 @@ async function openGrantModal(reopenUnit = null, preferHostId = null) {
     document.getElementById('gTsSection').style.display = 'none';
     document.getElementById('gLanSection').style.display = 'none';
   } else {
-    await Promise.all([refreshEasyTierUI(false), refreshPeersUI('')]);
     setGrantNetMode('easytier');
+    await Promise.all([refreshEasyTierUI(false), refreshPeersUI('')]);
   }
 }
 function populateHostGrantOptions(reopenRow = null) {
@@ -1952,6 +1978,7 @@ function setGrantNetMode(mode) {
   document.getElementById('gTsSection').style.display = mode === 'tailscale' ? 'block' : 'none';
   document.getElementById('gLanSection').style.display = mode === 'lan' ? 'block' : 'none';
   if (mode === 'easytier') updateEtHintUI();
+  updatePeerDetail();
 }
 function updateEtHintUI() {
   const locked = document.getElementById('gEtLock').checked;
@@ -1996,11 +2023,15 @@ function updatePeerDetail() {
   const ip = document.getElementById('gPeer').value;
   const dev = ((S.peers && S.peers.devices) || []).find(d => d.ip === ip);
   document.getElementById('gPeerDetail').textContent = dev ? dev.detail_line : '';
-  if (dev && !S.grantSource) {
-    document.getElementById('gRole').value = dev.is_self ? '自用' : '外借';
-    if (!document.getElementById('gWho').value.trim() && dev.suggested_who) {
-      document.getElementById('gWho').value = dev.suggested_who;
-    }
+  if (S.grantSource) return;
+  // 只替换自动填写的值，切换网络或设备时保留手动输入。
+  const peer = S.grantNet === 'tailscale' ? dev : null;
+  const role = document.getElementById('gRole'), who = document.getElementById('gWho');
+  if (role.value === role.dataset.suggested) {
+    role.value = role.dataset.suggested = peer?.is_self ? '自用' : '外借';
+  }
+  if (!who.value.trim() || who.value === who.dataset.suggested) {
+    who.value = who.dataset.suggested = peer?.suggested_who || '';
   }
 }
 
@@ -2044,8 +2075,8 @@ document.getElementById('btnSubmitGrant').onclick = async () => {
   if (!gpus) return toast('请至少选择一张显卡', true);
   const extraIds = [...document.querySelectorAll('#gExtras input:checked')].map(x => x.value);
   const isUnlim = document.getElementById('gUnlimited').checked;
-  const minsVal = isUnlim ? 0 : parseInt(document.getElementById('gMinutes').value, 10);
-  if (!isUnlim && (isNaN(minsVal) || minsVal < 1 || minsVal > 525600)) return toast('有效期必须为 1 至 525600 之间的整数分钟', true);
+  const minsVal = isUnlim ? 0 : parseMinutes(document.getElementById('gMinutes').value);
+  if (!isUnlim && !minsVal) return toast('有效期必须为 1 至 525600 之间的整数分钟', true);
   const payload = {
     target: document.getElementById('gHost').value,
     gpus,
@@ -2145,11 +2176,14 @@ document.getElementById('btnCheckUpdate').onclick = async () => {
 
 async function refreshState() {
   try {
+    const previousState = S.state;
     const next = await api('GET', '/api/state');
+    // 请求期间若用户操作或另一轮刷新已更新列表，丢弃旧快照。
+    if (S.state !== previousState) return;
     const sig = JSON.stringify([next.rows, next.hosts, next.busy, next.settings]);
-    const changed = sig !== S._lastSig;
+    const changed = sig !== S._lastSig || previousState !== S._lastPoll;
     S._lastSig = sig;
-    S.state = next;
+    S._lastPoll = S.state = next;
     if (changed) {
       renderSidebar();
       if (S.tab === 'detail' || S.tab === 'hosts' || S.tab === 'files') renderContent();

@@ -39,6 +39,8 @@ function page() {
   };
   ui.api = async (method, url, body) => {
     requests.push({ url, ...body });
+    if (url === '/api/hosts/save') return {state: state.state, id: body.host.id};
+    if (url === '/api/leases/adjust') return {state: state.state};
     return url.endsWith('/scan') ? scan(body.unit) : {};
   };
   ui.renderFiles();
@@ -263,6 +265,152 @@ test('主机卡池使用实际探测到的设备编号', () => {
   assert.doesNotMatch(pool, /value="0"/);
   assert.doesNotMatch(pool, /value="1" checked/);
   assert.match(pool, /value="3" checked/);
+});
+
+test('编辑附加目录显示名时保留原 ID，重新开通仍能选中该目录', async () => {
+  const { ui, el, state, requests } = page();
+  const row = { dataset: {}, style: {}, querySelector: el };
+  ui.document.createElement = () => row;
+  el('hExtraList').appendChild = () => {};
+  el('.ed-path').dataset.dirBound = '1';
+  ui.addExtraDirRow({ id: 'disk7', name: '旧名称', path: '/data' });
+  el('.ed-name').value = '实验数据';
+  el('.ed-path').value = '/data';
+  ui.document.querySelectorAll = sel => sel === '#hExtraList > div' ? [row] : [];
+  await el('btnSaveHost').onclick();
+  const extras = requests[0].host.extra_dirs;
+  assert.equal(extras[0].id, 'disk7');
+  assert.equal(extras[0].name, '实验数据');
+  state.state = {hosts: [{id: 'lab', enabled_gpus: [0], extra_dirs: extras}]};
+  el('gHost').value = 'lab';
+  ui.populateHostGrantOptions({extra_dirs: [{id: 'disk7'}]});
+  assert.match(el('gExtras').innerHTML, /value="disk7" checked/);
+});
+
+test('手动调整显卡数量不会重新勾选保留卡或自动扩大受限卡池', () => {
+  const { ui, el } = page();
+  const inputs = [{value: '0', checked: false}, {value: '1', checked: true}];
+  ui.document.querySelectorAll = sel => sel.endsWith(':checked') ? inputs.filter(i => i.checked) : inputs;
+  const change = value => {
+    el('hGpuCount').onchange({target: {value}});
+    return el('hEnabledGpus').innerHTML;
+  };
+  const expanded = change('3');
+  assert.match(expanded, /value="1" checked/);
+  assert.doesNotMatch(expanded, /value="[02]" checked/);
+  assert.doesNotMatch(change('1'), /checked/);
+  inputs[0].checked = true;
+  assert.match(change('3'), /value="2" checked/);
+});
+
+test('未接管的主机不显示为空闲，新建授权只选择可用主机', async () => {
+  const { ui, state, el } = page();
+  state.state.hosts = ['one', 'two'].map(id => ({id, enabled_gpus:[0], available:id === 'two'}));
+  ui.renderHosts();
+  assert.match(el('content').innerHTML, /未接管/);
+  await ui.openGrantModal();
+  assert.equal(el('gHost').value, 'two');
+  assert.doesNotMatch(el('gHost').innerHTML, /value="one"/);
+  state.state.rows[0].target = 'one';
+  await ui.openGrantModal(A);
+  assert.match(el('toast').textContent, /不可用|未接管/);
+});
+
+function grantPage() {
+  const p = page();
+  p.state.state.hosts = [{id:'one', enabled_gpus:[0], available:true}];
+  Object.assign(p.state.state.rows[0], {target:'one', role:'外借', memory:0, cpu:2, net_mode:'lan'});
+  p.ui.document.querySelectorAll = sel => sel === '#gGpus input:checked' ? [{value:'0'}] : [];
+  return p;
+}
+
+test('重新开通恢复原内存和 CPU 配额，新授权不继承上次表单', async () => {
+  const {ui, el} = grantPage();
+  el('gMem').value = '64';
+  el('gCpu').value = '16';
+  await ui.openGrantModal(A);
+  assert.equal(el('gMem').value, '0');
+  assert.equal(el('gCpu').value, '2');
+  assert.match(html.split('id="gCpu"')[1].split('</select>')[0], /value="2"/);
+  el('gLanPeer').value = '192.168.1.20';
+  await ui.openGrantModal();
+  assert.equal(el('gMem').value, '24');
+  assert.equal(el('gCpu').value, '8');
+  assert.equal(el('gLanPeer').value, '');
+});
+
+test('有效期拒绝截断小数和混合文本，只有明确输入 0 才改为不过期', async () => {
+  const {ui, el, requests} = grantPage();
+  for (const value of ['0.5', '1.9', '60min', '1e3', '', '525601']) {
+    ui.prompt = () => value;
+    await ui.promptExtend(A, 3);
+    el('gMinutes').value = value;
+    await el('btnSubmitGrant').onclick();
+  }
+  assert.equal(requests.length, 0);
+  ui.prompt = () => '0';
+  await ui.promptExtend(A, 3);
+  assert.deepEqual(requests[0], {url:'/api/leases/adjust', unit:A, revision:3, minutes:0, unlimited:true});
+});
+
+test('设备和中转测速返回时不覆盖已选择的局域网模式', async () => {
+  const {ui, state, el} = grantPage();
+  let finish;
+  ui.api = (_, url) => url === '/api/easytier' ? new Promise(r => {finish = r;}) : Promise.resolve({});
+  const opening = ui.openGrantModal();
+  ui.setGrantNetMode('lan');
+  finish({});
+  await opening;
+  assert.equal(state.grantNet, 'lan');
+  assert.equal(el('gLanSection').style.display, 'block');
+});
+
+test('仅在 Tailscale 模式按当前设备填入建议备注和角色，保留手动修改', async () => {
+  const {ui, el} = grantPage();
+  const devices = [{ip:'100.64.0.1', is_self:true, suggested_who:'我的电脑'},
+                   {ip:'100.64.0.2', is_self:false, suggested_who:'同学'}];
+  el('gPeer').value = devices[0].ip;
+  ui.api = async () => ({devices});
+  await ui.openGrantModal();
+  assert.equal(el('gWho').value, '');
+  assert.equal(el('gRole').value, '外借');
+  ui.setGrantNetMode('tailscale');
+  assert.equal(el('gWho').value, '我的电脑');
+  assert.equal(el('gRole').value, '自用');
+  el('gPeer').value = devices[1].ip;
+  el('gPeer').onchange();
+  assert.equal(el('gWho').value, '同学');
+  el('gWho').value = '手填备注';
+  el('gRole').value = '自用';
+  ui.setGrantNetMode('lan');
+  assert.equal(el('gWho').value, '手填备注');
+  assert.equal(el('gRole').value, '自用');
+});
+
+test('姓名、用途和设备备注含单引号时仍可打开编辑框', async () => {
+  const {ui, state, el} = page();
+  state.selectedUnit = A;
+  Object.assign(state.state.rows[0], {who:"O'Neil", purpose:"Li's job", can_rename_device:true, device_alias:"Li's PC"});
+  ui.renderDetail();
+  const input = [];
+  ui.prompt = (_, value) => { input.push(value); return input.length === 1 ? value : null; };
+  const buttons = el('content').innerHTML.matchAll(/onclick="(promptRename\w+\([^"]+\))"/g);
+  for (const [, action] of buttons) await vm.runInContext(action.replaceAll('&#39;', "'"), ui);
+  assert.deepEqual(input, ["O'Neil", "Li's job", "Li's PC"]);
+});
+
+test('迟到的轮询不会恢复已经撤销的授权或覆盖较新的列表', async () => {
+  const {ui, state} = page();
+  const original = state.state;
+  const updated = {...original, rows:[]};
+  let finish;
+  ui.api = () => new Promise(r => {finish = r;});
+  const pending = ui.refreshState();
+  ui.api = async () => ({state:updated});
+  await ui.doRevoke(A, true);
+  finish(original);
+  await pending;
+  assert.equal(state.state, updated);
 });
 
 test('侧边栏精简为两行卡片且设置弹窗同步自动恢复开关', async () => {

@@ -14,6 +14,13 @@ import platform_compat
 
 
 class CliTests(LocalCase):
+    def test_help_can_be_redirected_on_gbk_windows(self):
+        output = io.BytesIO()
+        with io.TextIOWrapper(output, encoding="gbk") as stream, redirect_stdout(stream):
+            cli.build_parser().print_help()
+            stream.flush()
+            self.assertIn("backup", output.getvalue().decode("gbk"))
+
     def test_upgrade_skips_case_insensitive_name_collision(self):
         # 原连接码升级为双通道时，同样需要避开用户后来增加的自定义 Host。
         cfg = self.root / ".ssh" / "config"

@@ -980,7 +980,7 @@ def build_parser() -> argparse.ArgumentParser:
     pgu.add_argument("gpus", help="新的显卡列表，如 0,1")
     pgu.set_defaults(fn=cmd_gpus)
 
-    pbk = sub.add_parser("backup", parents=[common], help="[机主] 不中断任务为生效中授权动态加绑备用通道 (EasyTier ↔ Tailscale)")
+    pbk = sub.add_parser("backup", parents=[common], help="[机主] 不中断任务为生效中授权动态加绑备用通道（EasyTier 与 Tailscale 互备）")
     pbk.add_argument("unit", help="授权编号 (gpu-lease-...)")
     pbk.add_argument("--peer", default="", help="给 EasyTier 授权加绑 Tailscale 备用通道时的对方 IP (100.x.x.x)")
     pbk.add_argument("--easytier", action="store_true", help="给 Tailscale 授权加绑 EasyTier 高速主通道（保留 Tailscale 兜底）")
