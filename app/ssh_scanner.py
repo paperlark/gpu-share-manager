@@ -2,6 +2,7 @@
 Windows Terminal, PuTTY/KiTTY, Xshell, MobaXterm, Tabby, and read-only probe remote GPUs."""
 import configparser
 import glob
+import inspect
 import json
 import os
 from pathlib import Path
@@ -21,12 +22,12 @@ from hosts_store import (
     store_ssh_config_path,
 )
 import platform_compat
+from gateway.start_lease import gpu_inventory
 
 HIDDEN = platform_compat.HIDDEN
 
-REMOTE_PROBE_SCRIPT = r"""
+REMOTE_PROBE_SCRIPT = inspect.getsource(gpu_inventory) + r"""
 import json, os, pwd, shutil, socket, subprocess as sp, sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 def short_name(name):
@@ -83,21 +84,15 @@ def main():
     inventory = []
     if shutil.which("nvidia-smi"):
         try:
-            xml = sp.check_output(["nvidia-smi", "-q", "-x"], timeout=8)
-            for idx, dev in enumerate(ET.fromstring(xml).findall("gpu")):
-                minor_txt = dev.findtext("minor_number", str(idx))
-                try:
-                    minor = int(minor_txt)
-                except ValueError:
-                    minor = idx
-                full_name = dev.findtext("product_name", "").strip()
-                mem_mib = parse_mib(dev.findtext("fb_memory_usage/total", "0"))
+            for minor, full_name, memory in gpu_inventory(timeout=8):
                 inventory.append({
                     "index": minor,
                     "name": full_name,
                     "short": short_name(full_name),
-                    "mem_mib": mem_mib,
+                    "mem_mib": parse_mib(memory),
                 })
+        except sp.TimeoutExpired:
+            raise RuntimeError("组机 nvidia-smi 读取显卡信息超时，请检查显卡驱动和负载。")
         except Exception as exc:
             warnings.append("nvidia-smi 读取失败: " + str(exc)[:120])
 

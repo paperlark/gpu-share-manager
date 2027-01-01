@@ -3,13 +3,11 @@ import base64
 import json
 import os
 from pathlib import Path
-import pwd
 import re
 import shutil
 import socket
 import subprocess as sp
 import time
-import xml.etree.ElementTree as ET
 
 MARK_STOP = """import os, stat, sys, time
 path = sys.argv[1]
@@ -73,7 +71,75 @@ def _sandbox_mount_dst(ed, home, ro_binds):
     return p
 
 
+def gpu_inventory(timeout=7):
+    """Return (device minor, model, memory) rows. Also sent alone by the two probes."""
+    import csv
+    from pathlib import Path
+    import re
+    import subprocess as sp
+    import time
+    import xml.etree.ElementTree as ET
+
+    deadline = time.monotonic() + timeout
+    # A full -q can stall on unrelated telemetry. The query index is NOT
+    # necessarily the /dev/nvidiaN minor, so match by PCI address instead.
+    proc = Path("/proc/driver/nvidia/gpus")
+    if proc.is_dir():
+        try:
+            output = sp.check_output(
+                ["nvidia-smi", "--query-gpu=pci.bus_id,name,memory.total",
+                 "--format=csv,noheader,nounits"], timeout=timeout, text=True, stderr=sp.PIPE)
+            rows = []
+            for bus_id, name, memory in csv.reader(output.splitlines(), skipinitialspace=True):
+                match = re.fullmatch(r"([0-9a-f]{4,8}):([0-9a-f]{2}:[0-9a-f]{2}\.[0-7])", bus_id.strip().lower())
+                if not match or not name.strip():
+                    break
+                pci = f"{int(match[1], 16):04x}:{match[2]}"
+                info = (proc / pci / "information").read_text(errors="replace")
+                minor = re.search(r"(?m)^Device Minor:[ \t]*(\d+)[ \t]*$", info)
+                if not minor:
+                    break
+                rows.append((int(minor[1]), name.strip(), memory.strip()))
+            else:
+                if rows and len({r[0] for r in rows}) == len(rows):
+                    return rows
+        except (OSError, ValueError, csv.Error, sp.CalledProcessError):
+            pass  # Older drivers or inaccessible procfs. Discard any partial mapping.
+
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise sp.TimeoutExpired("nvidia-smi", timeout)
+    xml = sp.check_output(["nvidia-smi", "-q", "-x"], timeout=remaining, stderr=sp.PIPE)
+    rows = []
+    try:
+        inventory = ET.fromstring(xml).findall("gpu")
+    except ET.ParseError as exc:
+        raise ValueError("Invalid nvidia-smi XML") from exc
+    for i, dev in enumerate(inventory):
+        minor = (dev.findtext("minor_number") or "").strip()
+        rows.append((int(minor) if minor.isdigit() else i,
+                     dev.findtext("product_name", "").strip(), dev.findtext("fb_memory_usage/total", "0")))
+    if len({r[0] for r in rows}) != len(rows):
+        raise ValueError("Duplicate GPU device minors")
+    return rows
+
+
+class GPUCheckError(RuntimeError):
+    pass
+
+
+def launch(spec):
+    # Older running controllers call begin() directly and require a nonzero
+    # exit on failure. Only callers of launch() understand structured errors.
+    try:
+        begin(spec)
+    except GPUCheckError as exc:
+        print(json.dumps({"gpu_error": str(exc)}))
+
+
 def begin(spec):
+    import pwd
+
     unit = spec["unit"]
     ttl = spec["seconds"]
     key = spec["key"]
@@ -133,22 +199,20 @@ def begin(spec):
     if cards != sorted(set(cards)) or cards[0] < 0 or not set(cards).issubset(available & enabled):
         raise ValueError("Invalid GPU selection")
 
-    inventory = ET.fromstring(sp.check_output(["nvidia-smi", "-q", "-x"], timeout=7)).findall("gpu")
-    by_minor = {}
-    for idx, dev in enumerate(inventory):
-        m = (dev.findtext("minor_number") or "").strip()
-        if not m or not m.isdigit():
-            m = str(idx)
-        by_minor[m] = dev
+    try:
+        by_minor = {minor: name for minor, name, _ in gpu_inventory()}
+    except sp.TimeoutExpired as exc:
+        raise GPUCheckError("timeout") from exc
+    except (sp.CalledProcessError, OSError, ValueError) as exc:
+        raise GPUCheckError("query") from exc
     check_model = bool(model) and (" / " not in model)
     is_wsl_dxg = (not Path("/dev/nvidiactl").is_char_device()) and Path("/dev/dxg").is_char_device()
     for card in cards:
         cs = str(card)
-        device = by_minor.get(cs)
-        if device is None or (check_model and model not in device.findtext("product_name", "")):
-            raise RuntimeError("GPU model or device numbering changed")
-        if not is_wsl_dxg and not Path("/dev/nvidia" + cs).is_char_device():
-            raise RuntimeError("GPU model or device numbering changed")
+        device = by_minor.get(card)
+        if (device is None or (check_model and model not in device)
+                or (not is_wsl_dxg and not Path("/dev/nvidia" + cs).is_char_device())):
+            raise GPUCheckError("mismatch")
 
     sftp_server = next(
         (p for p in ("/usr/lib/openssh/sftp-server", "/usr/libexec/openssh/sftp-server", "/usr/lib/ssh/sftp-server")

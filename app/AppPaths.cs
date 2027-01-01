@@ -10,7 +10,7 @@ using Microsoft.Win32;
 using D = System.Collections.Generic.Dictionary<string, object>;
 
 public static class AppPaths {
-    public const string AppVersion = "1.1.1";
+    public const string AppVersion = "1.1.2";
     public const string GitHubRepo = "paperlark/gpu-share-manager";
     static string cachedPyExe;
     static string cachedPyPrefix;

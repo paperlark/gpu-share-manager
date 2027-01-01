@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.1.1",
+    [string]$Version = "1.1.2",
     [string]$Repo = "paperlark/gpu-share-manager",
     [string]$EmbedPythonZip = "",
     [string]$EasyTierWinZip = "",

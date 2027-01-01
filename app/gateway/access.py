@@ -138,9 +138,16 @@ def lease(key, seconds, demo, gpus="0", memory=24, cpu=8, share=False, *, manage
         req.update(profile_id=profile_id, issuer=ed25519(profile["issuer"]),
                    host_private=profile["host_private"], host_public=ed25519(profile["host_public"]))
     # The per-record host key travels only inside the authenticated owner SSH input stream.
-    script = (HERE / "start_lease.py").read_bytes() + b"\nbegin(" + repr(req).encode() + b")\n"
+    script = (HERE / "start_lease.py").read_bytes() + b"\nlaunch(" + repr(req).encode() + b")\n"
     start = time.monotonic()
     info = json.loads(owner("/usr/bin/python3 -IB -", script, target=target).splitlines()[-1])
+    if "gpu_error" in info:
+        # Inventory checks run before any service, key or workspace is created.
+        messages = {
+            "timeout": "组机 nvidia-smi 读取显卡信息超时，请检查显卡驱动和负载。",
+            "mismatch": "所选显卡的型号或设备编号与组机不符，请在主机管理中刷新显卡列表。",
+        }
+        raise RuntimeError(messages.get(info["gpu_error"], "组机显卡查询失败，请检查 nvidia-smi 和驱动。"))
     info.update(target=target, host_cfg=cfg, unit=unit, deadline=start + seconds if seconds else None,
                 managed=managed, revision=0, gpus=gpus, memory=memory, cpu=cpu)
     try:
@@ -522,7 +529,7 @@ def main():
                    args.share, extra_dir_ids=extra_ids, target=target) as info:
             asyncio.run(serve(info, bind, peer, cfg["port"]))
     else:
-        from verify import verify
+        from gateway.verify import verify
         with tempfile.TemporaryDirectory(prefix="gpu-lease-", dir=hosts_store.tmp_dir()) as tmp:
             folder = Path(tmp)
             key = test_key(folder / "borrower")

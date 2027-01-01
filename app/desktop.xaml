@@ -314,7 +314,7 @@
        </StackPanel>
       </Border>
       <Button Name="VersionBtn" Style="{StaticResource flat}" Height="24" Padding="7,0" Margin="3,0,0,0" VerticalAlignment="Center" ToolTip="点击检查更新">
-       <TextBlock Name="VersionTag" Text="v1.1.1" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
+       <TextBlock Name="VersionTag" Text="v1.1.2" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center"/>
       </Button>
      </StackPanel>
     </DockPanel>

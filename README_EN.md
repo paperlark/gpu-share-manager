@@ -27,7 +27,7 @@ A **zero-root, cross-platform (Windows ↔ Linux) tool** for safely lending Linu
 
 ## Installation
 
-**Windows** (download [GPUShareManager-Setup-v1.1.1.exe](https://github.com/paperlark/gpu-share-manager/releases/latest/download/GPUShareManager-Setup-v1.1.1.exe), or run in PowerShell):
+**Windows** (download [GPUShareManager-Setup-v1.1.2.exe](https://github.com/paperlark/gpu-share-manager/releases/latest/download/GPUShareManager-Setup-v1.1.2.exe), or run in PowerShell):
 
 ```powershell
 irm https://raw.githubusercontent.com/paperlark/gpu-share-manager/main/install.ps1 | iex
@@ -139,9 +139,9 @@ gpu-share monitor --link gpu-mygpu                 # Monitor assigned GPUs & dis
   ```bash
   curl -fsSL https://raw.githubusercontent.com/paperlark/gpu-share-manager/main/install.sh | bash -s -- --dir ~/gpu-share
   ```
-- **Linux offline tarball** (download `gpu-share-manager-linux-v1.1.1.tar.gz` & `SHA256SUMS.txt` from [Releases](https://github.com/paperlark/gpu-share-manager/releases/latest); upgrades preserve `data/`):
+- **Linux offline tarball** (download `gpu-share-manager-linux-v1.1.2.tar.gz` & `SHA256SUMS.txt` from [Releases](https://github.com/paperlark/gpu-share-manager/releases/latest); upgrades preserve `data/`):
   ```bash
-  tar -xzf gpu-share-manager-linux-v1.1.1.tar.gz && cd gpu-share-manager-linux-v1.1.1 && ./install.sh
+  tar -xzf gpu-share-manager-linux-v1.1.2.tar.gz && cd gpu-share-manager-linux-v1.1.2 && ./install.sh
   ```
 
 ### Architecture
@@ -178,7 +178,7 @@ Linux GPU Host (zero root, system sshd untouched)
 Requires only built-in Windows 10/11 `.NET Framework 4.x` (`csc.exe`) and Python 3:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build_setup.ps1 -Version 1.1.1
+powershell -ExecutionPolicy Bypass -File installer\build_setup.ps1 -Version 1.1.2
 ```
 
 </details>

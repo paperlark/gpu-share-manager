@@ -1,10 +1,12 @@
 """Read-only checks for the portable multi-host GPU relay. No key generation or new listener."""
 from pathlib import Path
+import inspect
 import json
 import os
 import shutil
 import subprocess as sp
 import sys
+from gateway.start_lease import gpu_inventory
 
 
 def require(value, message):
@@ -12,9 +14,8 @@ def require(value, message):
         raise RuntimeError(message)
 
 
-REMOTE_CHECK = r"""
+REMOTE_CHECK = inspect.getsource(gpu_inventory) + r"""
 import json, os, pwd, shutil, subprocess as sp, sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 def run_check(cfg):
@@ -50,20 +51,16 @@ def run_check(cfg):
                       stdout=sp.DEVNULL, stderr=sp.DEVNULL, timeout=5).returncode, "用户级 systemd 服务不可用"
     is_wsl_dxg = (not Path("/dev/nvidiactl").is_char_device()) and Path("/dev/dxg").is_char_device()
     assert is_wsl_dxg or all(Path("/dev/nvidia" + x).is_char_device() for x in ("ctl", "-uvm")), "GPU 控制设备不可用"
-    inventory = ET.fromstring(sp.check_output(["nvidia-smi", "-q", "-x"], timeout=7)).findall("gpu")
-    by_minor = {}
-    for i, dev in enumerate(inventory):
-        minor = (dev.findtext("minor_number") or "").strip()
-        by_minor[minor if minor.isdigit() else str(i)] = dev
+    by_minor = {minor: name for minor, name, _ in gpu_inventory()}
     check_model = bool(model) and (" / " not in model)
     cards = []
     devices = cfg.get("gpu_inventory") or []
     indices = [d["index"] for d in devices] if len(devices) == expected_count else range(expected_count)
     for idx in indices:
         card = str(idx)
-        device = by_minor.get(card)
+        device = by_minor.get(int(idx))
         if (device is not None
-                and (not check_model or model in device.findtext("product_name", ""))
+                and (not check_model or model in device)
                 and (is_wsl_dxg or Path("/dev/nvidia" + card).is_char_device())):
             cards.append(card)
     assert cards, f"未检测到可用的显卡设备或编号不匹配"

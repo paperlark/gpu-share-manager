@@ -27,7 +27,7 @@
 
 ## 安装
 
-**Windows**（直接下载 [GPUShareManager-Setup-v1.1.1.exe](https://github.com/paperlark/gpu-share-manager/releases/latest/download/GPUShareManager-Setup-v1.1.1.exe) 双击安装，或 PowerShell 一键安装）：
+**Windows**（直接下载 [GPUShareManager-Setup-v1.1.2.exe](https://github.com/paperlark/gpu-share-manager/releases/latest/download/GPUShareManager-Setup-v1.1.2.exe) 双击安装，或 PowerShell 一键安装）：
 
 ```powershell
 irm https://raw.githubusercontent.com/paperlark/gpu-share-manager/main/install.ps1 | iex
@@ -139,9 +139,9 @@ gpu-share monitor --link gpu-mygpu                 # 查看自己分配到的卡
   ```bash
   curl -fsSL https://raw.githubusercontent.com/paperlark/gpu-share-manager/main/install.sh | bash -s -- --dir ~/gpu-share
   ```
-- **Linux 离线手动安装**（从 [Releases](https://github.com/paperlark/gpu-share-manager/releases/latest) 下载 `gpu-share-manager-linux-v1.1.1.tar.gz`，含 `SHA256SUMS.txt`，升级自动保留 `data/`）：
+- **Linux 离线手动安装**（从 [Releases](https://github.com/paperlark/gpu-share-manager/releases/latest) 下载 `gpu-share-manager-linux-v1.1.2.tar.gz`，含 `SHA256SUMS.txt`，升级自动保留 `data/`）：
   ```bash
-  tar -xzf gpu-share-manager-linux-v1.1.1.tar.gz && cd gpu-share-manager-linux-v1.1.1 && ./install.sh
+  tar -xzf gpu-share-manager-linux-v1.1.2.tar.gz && cd gpu-share-manager-linux-v1.1.2 && ./install.sh
   ```
 
 ### 架构速览
@@ -178,7 +178,7 @@ Linux GPU 宿主机 (零 root，不改系统 sshd)
 仅需 Windows 10/11 自带 `.NET Framework 4.x`（`csc.exe`）与 Python 3，零第三方编译依赖：
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File installer\build_setup.ps1 -Version 1.1.1
+powershell -ExecutionPolicy Bypass -File installer\build_setup.ps1 -Version 1.1.2
 ```
 
 </details>

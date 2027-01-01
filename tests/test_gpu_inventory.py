@@ -1,7 +1,9 @@
+import base64
 import contextlib
 import io
 import json
 from pathlib import Path
+import subprocess
 from unittest.mock import patch
 
 from support import LocalCase
@@ -9,7 +11,7 @@ import cli
 import hosts_store
 import leases
 import ssh_scanner
-from gateway import lease_timer
+from gateway import lease_timer, start_lease
 
 
 def inventory(ids):
@@ -23,6 +25,38 @@ def probe(ids):
 
 
 class InventoryTests(LocalCase):
+    def test_selective_query_uses_device_minors_instead_of_row_indices(self):
+        csv = "00000000:9B:00.0, A800, 81920\n0000:34:00.0, A800, 81920\n"
+        with patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "read_text", autospec=True, side_effect=[
+                    "Device Minor:\t7\n", "Device Minor:\t2\n",
+                ]) as read_info, \
+                patch.object(subprocess, "check_output", return_value=csv) as query:
+            self.assertEqual(start_lease.gpu_inventory(), [(7, "A800", "81920"), (2, "A800", "81920")])
+        self.assertEqual([c.args[0].parent.name for c in read_info.call_args_list], ["0000:9b:00.0", "0000:34:00.0"])
+        query.assert_called_once()
+        self.assertIn("--query-gpu=pci.bus_id,name,memory.total", query.call_args.args[0])
+
+    def test_incomplete_pci_mapping_falls_back_to_xml(self):
+        csv = "00000000:9B:00.0, A800, 81920\n00000000:34:00.0, A800, 81920\n"
+        xml = b"<nvidia_smi_log><gpu><minor_number>3</minor_number><product_name>A800</product_name></gpu></nvidia_smi_log>"
+        with patch.object(Path, "is_dir", return_value=True), \
+                patch.object(Path, "read_text", side_effect=["Device Minor: 7\n", FileNotFoundError]), \
+                patch.object(subprocess, "check_output", side_effect=[csv, xml]) as query:
+            self.assertEqual(start_lease.gpu_inventory(), [(3, "A800", "0")])
+        self.assertEqual(query.call_args.args[0], ["nvidia-smi", "-q", "-x"])
+        self.assertLessEqual(query.call_args.kwargs["timeout"], 7)
+
+    def test_gpu_timeout_surfaces_as_gpu_error_without_attempting_cleanup(self):
+        self.add_manager()
+        wire_key = b"\x00\x00\x00\x0bssh-ed25519\x00\x00\x00\x20" + bytes(32)
+        public_key = "ssh-ed25519 " + base64.b64encode(wire_key).decode("ascii")
+        with patch.object(leases.gateway, "owner", return_value='{"gpu_error": "timeout"}') as owner:
+            with self.assertRaisesRegex(RuntimeError, "nvidia-smi.*超时"):
+                with leases.gateway.lease(public_key, 32, True, target="lab"):
+                    self.fail("A timed-out GPU check cannot start a lease")
+        owner.assert_called_once()
+
     def test_empty_or_duplicate_probe_does_not_invent_a_gpu(self):
         for ids in ([], [1, 1]):
             with self.subTest(ids=ids), self.assertRaises(ValueError):
