@@ -215,6 +215,8 @@ def begin(spec):
     try:
         # Defer workspace directory and receipt creation until the first real SSH/SFTP access.
         if not spec["demo"]:
+            if spec.get("reuse_workspace") and managed and spec.get("profile_id"):
+                (root / "reuse-workspace").touch(mode=0o600)
             receipt = ledger / unit
             (root / "receipt").write_text(str(receipt))
             stop_script = root / "mark_stop.py"

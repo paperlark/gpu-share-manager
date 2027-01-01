@@ -318,6 +318,22 @@ class MonitorTests(LocalCase):
             (hosts_store.data_dir() / "monitor" / "paused.txt").write_text("LAB\n", encoding="utf-8")
             self.assertEqual(mon._background_targets(), set())
 
+    def test_active_ssh_repairs_stale_tunnel_with_relay_but_no_host(self):
+        engine = easytier_proxy.easytier_engine
+        status = dict(running=True, host_visible=False, relays_up=2, pid=77, local_port=24001)
+        with patch.object(easytier_proxy, "time") as clock, \
+                patch.object(engine, "get_or_create_device_id", return_value="device"), \
+                patch.object(engine, "client_tunnel_status", return_value=status), \
+                patch.object(engine, "ensure_client_tunnel", return_value={"local_port": 24002}) as repair, \
+                patch.object(engine, "pack_handshake", return_value=b"hello"), \
+                patch.object(easytier_proxy.socket, "create_connection") as connect:
+            clock.monotonic.side_effect = [0, 1, 1, 1, 9, 9, 10, 10, 10]
+            connect.return_value.recv.side_effect = [b"", b"\x00"]
+            sock = easytier_proxy._connect_and_handshake("gpu", 24001, "test")
+            self.assertIs(sock, connect.return_value)
+            self.assertEqual(connect.call_args.args[0][1], 24002)
+            repair.assert_called_once_with("gpu", wait_ready=5.0, force_restart=True, expected_pid=77)
+
     def test_passive_proxy_does_not_reopen_stopped_tunnel(self):
         engine = easytier_proxy.easytier_engine
         with patch.dict(os.environ, GPU_MANAGER_MONITOR_PASSIVE="1"), \

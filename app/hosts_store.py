@@ -82,7 +82,7 @@ def hosts_file() -> Path:
 
 
 DEFAULT_SETTINGS = {
-    "auto_resume": False,
+    "auto_resume": True,
 }
 
 
@@ -155,10 +155,12 @@ def load_settings() -> dict:
     try:
         raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
-        return out
-    if isinstance(raw, dict):
-        if "auto_resume" in raw:
-            out["auto_resume"] = bool(raw["auto_resume"])
+        # A damaged settings file is not consent to resume access.
+        return dict(out, auto_resume=False)
+    if not isinstance(raw, dict):
+        return dict(out, auto_resume=False)
+    if "auto_resume" in raw:
+        out["auto_resume"] = raw["auto_resume"] is True
     return out
 
 
@@ -466,6 +468,13 @@ def resolve_row_extra_dirs(row: dict, host_cfg: dict) -> list:
         if legacy_p:
             return [{"id": "Share", "name": "Share", "path": legacy_p, "require_mount": False}]
     return []
+
+
+def workspace_extra_dirs(row, cfg):
+    """Include detached volumes when inspecting/deleting a saved workspace."""
+    if "storage_dirs" in row:
+        return row["storage_dirs"]
+    return resolve_row_extra_dirs(row, cfg)
 
 
 def is_local_host(host_cfg: dict) -> bool:

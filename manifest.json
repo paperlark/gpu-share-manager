@@ -1,30 +1,30 @@
 {
   "manifest_version": 2,
   "latest": "1.1.1",
-  "released_at": "2027-01-01T09:44:11Z",
+  "released_at": "2027-01-01T12:15:13Z",
   "channel": "stable",
   "force": false,
   "force_below": null,
   "force_versions": [],
   "force_after_hours": 0,
   "message": "GPU 共享管理器 v1.1.1（Windows + Linux 双平台版）已发布：覆盖安装自动完整保留 data/ 配置与历史记录。",
-  "release_notes": "- 左侧边栏新增「已导入连接」直达视图：Windows 桌面端与网页端左侧边栏同步展示已导入的 GPU 连接与通道状态（已就绪 / 已连通 / P2P 已连），纯借用人启动自动直达「我要连卡」且左侧置顶展开，兼有授权时分栏并存；支持搜索、单击跳转高亮、双击直连终端与右键快捷操作。\n- 使用中无缝原地升级与自动恢复：修复借用人 SSH / VS Code 占用 `python.exe` 或 `easytier-core.exe` 时原地更新误报失败的问题（未变更运行时自动跳过、变更文件支持同卷改名热替换，已有终端不断连）；机主有活跃授权时亦可直接点击更新，重启新版后自动按原连接码与剩余时长恢复未过期授权；支持优雅通知旧版退出及兼容旧版自动关闭。\n- 交互细节打磨：左下角「有更新」/版本号改为直接可点击胶囊按钮（单击直达更新弹窗，无需绕进设置）；优化按钮圆角焦点样式、修复「我要连卡」副标题截断、左上角副标题可点击跳转，并补齐「新建授权」置灰原因提示与侧边栏点击切页体验。\n- 稳定性与边界修复（PR #3–#5）：补强更新镜像校验与授权/主机边界检查，修复多主机配额、重新开通、设备别名与单引号编辑等交互问题，改进监控历史采样与缺采读数一致性。\n- 启动与渲染性能优化（PR #6）：CLI 按需加载与回环 IPC 隔离、共享主机与授权状态快照、启用条件请求（ETag/304）与桌面端/网页端局部增量刷新、紧凑 JSON 原子写入，大幅降低启动与长列表开销。\n- 保留 v1.1.0 全部核心能力：分卡显卡监控、精简侧边栏与设置中心、开机自启与可选自动恢复、内置 EasyTier 免装跨网及原地直更（保留 data/）。",
+  "release_notes": "- v1.1.1 同版本修订。已安装旧版 v1.1.1 的设备请下载新版安装包覆盖原目录，保留 data/。已撤销的记录不会自行恢复。\n- 直接恢复按原时长一键开通。修改并恢复可调整配额、主目录与附加目录。两者均保留原码与设备绑定。重开新授权将换码、独立建目录，需要重新导入。\n- 自动恢复默认开启，保留手动关闭偏好。升级时单独尝试恢复未过期授权和原双通道，失败可重试。调整使用中的配额和目录会停止任务，操作前请保存进度。\n- 左侧边栏新增「已导入连接」直达视图：Windows 桌面端与网页端左侧边栏同步展示已导入的 GPU 连接与通道状态（已就绪 / 已连通 / P2P 已连），纯借用人启动自动直达「我要连卡」且左侧置顶展开，兼有授权时分栏并存；支持搜索、单击跳转高亮、双击直连终端与右键快捷操作。\n- 原地升级与自动恢复：修复借用人 SSH / VS Code 占用 `python.exe` 或 `easytier-core.exe` 时原地更新误报失败的问题（未变更运行时自动跳过、变更文件支持同卷改名热替换，借用端无需主动关闭终端）；机主有活跃授权时亦可直接点击更新，重启新版后自动按原连接码与剩余时长恢复未过期授权；支持优雅通知旧版退出及兼容旧版自动关闭。\n- 交互细节打磨：左下角「有更新」/版本号改为直接可点击胶囊按钮（单击直达更新弹窗，无需绕进设置）；优化按钮圆角焦点样式、修复「我要连卡」副标题截断、左上角副标题可点击跳转，并补齐「新建授权」置灰原因提示与侧边栏点击切页体验。\n- 稳定性与边界修复（PR #3–#5）：补强更新镜像校验与授权/主机边界检查，修复多主机配额、重新开通、设备别名与单引号编辑等交互问题，改进监控历史采样与缺采读数一致性。\n- 启动与渲染性能优化（PR #6）：CLI 按需加载与回环 IPC 隔离、共享主机与授权状态快照、启用条件请求（ETag/304）与桌面端/网页端局部增量刷新、紧凑 JSON 原子写入，大幅降低启动与长列表开销。\n- 保留 v1.1.0 全部核心能力：分卡显卡监控、精简侧边栏与设置中心、开机自启与默认开启的自动恢复、内置 EasyTier 免装跨网及原地直更（保留 data/）。",
   "release_url": "https://github.com/paperlark/gpu-share-manager/releases/tag/v1.1.1",
   "installer_name": "GPUShareManager-Setup-v1.1.1.exe",
   "installer_url": "https://github.com/paperlark/gpu-share-manager/releases/download/v1.1.1/GPUShareManager-Setup-v1.1.1.exe",
-  "installer_sha256": "69ae3375932801b1e2ca22b8c7bd9d32399b3c97cf95d73c16de7285771838ef",
+  "installer_sha256": "eae837a46ae95277361290ebdb5b861ffd071926cd9d55c38a3c502a30d5f906",
   "platforms": {
     "windows": {
       "name": "GPUShareManager-Setup-v1.1.1.exe",
       "url": "https://github.com/paperlark/gpu-share-manager/releases/download/v1.1.1/GPUShareManager-Setup-v1.1.1.exe",
-      "sha256": "69ae3375932801b1e2ca22b8c7bd9d32399b3c97cf95d73c16de7285771838ef",
-      "size": 25421824
+      "sha256": "eae837a46ae95277361290ebdb5b861ffd071926cd9d55c38a3c502a30d5f906",
+      "size": 25432064
     },
     "linux": {
       "name": "gpu-share-manager-linux-v1.1.1.tar.gz",
       "url": "https://github.com/paperlark/gpu-share-manager/releases/download/v1.1.1/gpu-share-manager-linux-v1.1.1.tar.gz",
-      "sha256": "0d18a703c5445823f514f5a0ccee8c55342d03f5f02d832e00a8f1c0c827bc9e",
-      "size": 205481
+      "sha256": "32fb5ba61d144af1286fc693eaa589cd5f4f05f7ab726965512960362b1d6988",
+      "size": 210971
     }
   }
 }

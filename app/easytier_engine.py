@@ -488,6 +488,9 @@ def validate_alias(alias: str) -> str:
 def _is_port_free(port: int, *, check_udp: bool = False) -> bool:
     try:
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            # Match asyncio.start_server on POSIX when a recently closed route is in TIME_WAIT.
+            if not platform_compat.IS_WINDOWS:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             s.bind(("127.0.0.1", int(port)))
         if check_udp:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as su:
@@ -840,7 +843,8 @@ def _derive_client_vip(host_vip: str, dev_id: str, room_name: str) -> str:
     return ""
 
 
-def ensure_client_tunnel(alias: str, *, wait_ready: float = 12.0, force_restart: bool = False) -> dict:
+def ensure_client_tunnel(alias: str, *, wait_ready: float = 12.0, force_restart: bool = False,
+                         expected_pid: int = 0) -> dict:
     """Start (or reuse) the detached rootless EasyTier client tunnel for an imported alias."""
     alias = validate_alias(alias)
     link_dir = _client_link_dir(alias)
@@ -884,6 +888,9 @@ def ensure_client_tunnel(alias: str, *, wait_ready: float = 12.0, force_restart:
         if state_file.is_file():
             try:
                 st = json.loads(state_file.read_text(encoding="utf-8-sig"))
+                # A concurrent SSH process may already have repaired the tunnel.
+                if expected_pid and expected_pid != int(st.get("pid") or 0):
+                    force_restart = False
                 if not force_restart and _pid_alive(int(st.get("pid") or 0)) and _port_in_use(int(st.get("local_port") or 0)):
                     return st
             except Exception:
@@ -1027,6 +1034,8 @@ def client_tunnel_status(alias: str) -> dict:
         "running": True,
         "pid": pid,
         "local_port": st.get("local_port"),
+        "host_visible": any(str(p.get("ipv4") or "").split("/", 1)[0].strip() == cfg.get("host_vip")
+                            for p in peers),
         "mode": info["mode"],
         "label": info["label"] if info["clients"] > 0 else "隧道在线（等待主机响应）",
         "latency_ms": info["latency_ms"],

@@ -412,7 +412,7 @@ class LocalDaemonServer:
         print(f"本地管理页: {url}", flush=True)
 
         def _on_signal(signum, frame):
-            if signum == signal.SIGTERM:
+            if signum == signal.SIGTERM and not self._preserve_for_upgrade:
                 try:
                     self._preserve_on_stop = bool(hosts_store.load_settings().get("auto_resume", False))
                 except Exception:

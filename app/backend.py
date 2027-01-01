@@ -24,7 +24,7 @@ def commands(q):
         for line in sys.stdin:
             q.put(json.loads(line.lstrip("\ufeff")))
     finally:
-        q.put({"op": "quit"})
+        q.put({"op": "quit", "reason": "interrupted"})
 
 
 def _publish_updates(managers, refresh):
@@ -107,7 +107,7 @@ def main():
         threading.Thread(target=fn, daemon=True).start()
 
     approval = None
-    quit_reason = "exit"
+    quit_reason = "interrupted"
     et_stats_cache = {}
     et_poll_busy = False
     monitor = None
@@ -168,6 +168,11 @@ def main():
                 op = data["op"]
                 if op == "quit":
                     quit_reason = str(data.get("reason") or "exit")
+                    if quit_reason == "upgrade" and any(m.has_active() for m in managers.values()):
+                        try:
+                            hosts_store.write_upgrade_resume_marker()
+                        except OSError:
+                            pass  # Per-record markers are written during shutdown too.
                     break
                 if op == "set_settings":
                     saved = hosts_store.save_settings({"auto_resume": data.get("auto_resume")})
@@ -401,6 +406,7 @@ def main():
                     if target not in managers:
                         raise ValueError("该主机当前不可用或正在由另一个管理器负责，请检查「主机管理」。")
                     manager = managers[target]
+                    data = manager.restore_request(data)
                     net_mode = str(data.get("net_mode") or "tailscale").lower()
                     default_who = "EasyTier 借用人" if net_mode == "easytier" else ("局域网设备" if net_mode == "lan" else "")
                     who = str(data.get("who") or "").strip() or default_who
@@ -414,7 +420,7 @@ def main():
                     et_relay = str(data.get("et_relay") or "").strip()
                     expected_peer_id = None
                     if source:
-                        old_row = manager.reopen_check(source)
+                        old_row = manager.reopen_check(source, live=data.get("reconfigure") is True)
                         net_mode = old_row.get("net_mode") or "tailscale"
                         peer_ip = old_row.get("peer") or ""
                         if net_mode == "tailscale":
@@ -445,6 +451,12 @@ def main():
                             unlimited=bool(data["unlimited"]),
                             expected_peer_id=expected_peer_id,
                             source=source,
+                            replace_source=data.get("replace_source") or None,
+                            retry_resume=data.get("retry_resume") is True,
+                            workspace_unit=data.get("workspace_unit") or None,
+                            reconfigure=data.get("reconfigure") is True,
+                            expected_created=data.get("expected_created"),
+                            expected_revision=data.get("expected_revision"),
                             extra_dir_ids=data.get("extra_dir_ids"),
                             net_mode=net_mode,
                             lan_bind=lan_bind,
@@ -586,15 +598,11 @@ def main():
             monitor.stop()
         is_upgrade = (quit_reason == "upgrade")
         preserve = is_upgrade or (
-            quit_reason == "system_shutdown"
+            quit_reason in ("system_shutdown", "interrupted")
             and bool(hosts_store.load_settings().get("auto_resume", False))
         )
         for manager in managers.values():
-            if preserve:
-                manager.preserve_on_stop = True
-                if is_upgrade:
-                    manager.preserve_for_upgrade = True
-            manager.stop_event.set()
+            manager.prepare_shutdown(preserve, upgrade=is_upgrade)
         for manager in managers.values():
             manager.shutdown(preserve_for_resume=preserve, upgrade=is_upgrade)
         for lock in locks.values():

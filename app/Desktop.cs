@@ -38,7 +38,7 @@ public class Row {
     public bool Live {get{return State=="使用中";}}
     public bool CanRenameDevice {get{return Raw.ContainsKey("can_rename_device")&&Convert.ToBoolean(Raw["can_rename_device"]);}}
     public string DeviceAlias {get{return S(Raw,"device_alias","");}}
-    public bool Closed {get{return State=="已撤销"||State=="已停止"||State=="已到期";}}
+    public bool Closed {get{return State=="已撤销"||State=="已停止"||State=="已到期"||State=="待恢复";}}
     public bool Archived {get{return Closed&&Raw.ContainsKey("archived")&&object.Equals(Raw["archived"],true);}}
     public string Profile {get{return Raw.ContainsKey("profile_id")?(string)Raw["profile_id"]:"";}}
     string searchText;
@@ -319,7 +319,10 @@ public class Desk {
     }
     List<Row> rows=new List<Row>();
     Row selected;
-    string laststate="",reopening="";
+    string laststate="",reopening="",replacing="";
+    bool editingLive;
+    bool FromRecord {get{return reopening!=""||replacing!="";}}
+    const string RotateHint="开通成功后旧码永久失效，原设备绑定和备用通道不再沿用。请将新码发给目标设备导入。";
     bool busy=true,editing,quitting,failed,waiting,exiting,modeSwitching;
     Process proc;
     TrayHost tray;
@@ -544,7 +547,7 @@ public class Desk {
         var resumeRow=new DockPanel();
         var resumeChk=new CheckBox{Style=switchStyle,IsChecked=autoResumeEnabled,VerticalAlignment=VerticalAlignment.Top,Margin=new Thickness(10,2,0,0)};
         var resumeHint=new TextBlock{
-            Text="仅恢复关机、重启或异常退出中断且未过期的授权（原连接码直接复用）；手动「撤销」或「彻底退出」不会恢复。",
+            Text="默认开启。关机、重启或异常退出后按原期限恢复。升级时即使关闭此项也会尝试恢复。已撤销、已到期或彻底退出的授权除外。",
             FontSize=12,TextWrapping=TextWrapping.Wrap,Margin=new Thickness(0,3,0,0)
         };
         resumeHint.SetResourceReference(TextBlock.ForegroundProperty,"Muted");
@@ -765,7 +768,12 @@ public class Desk {
             Enable();
         });
         On("Create",()=>Edit(true));
-        On("Reopen",OpenReopen);
+        On("Reopen",()=>DirectRestore(false));
+        On("EditRestore",()=>OpenReopen(false,false));
+        On("EditResources",()=>OpenReopen(false,true));
+        On("EditStorage",()=>OpenReopen(false,true));
+        On("ReplaceCode",()=>OpenReopen(true,false));
+        On("RetryResume",()=>DirectRestore(true));
         On("Cancel",()=>{Send(new {op="cancel"}); Edit(false);});
         On("CancelTop",()=>{Send(new {op="cancel"}); Edit(false);});
         On("EditLeaseMeta",EditSelectedLeaseMeta);
@@ -781,7 +789,7 @@ public class Desk {
         };
         On("Confirm",Grant);
         On("CopyCode",()=>RequestCode("copy"));
-        On("SavedCode",()=>RequestCode("copy"));
+        E<ComboBox>("WorkChoice").SelectionChanged+=(s,e)=>{if(editing)Enable();};
         On("CopyPaths",()=>Copy(selected.Paths,"已复制该次授权在组机上的实际目录，仅供机主找回文件。"));
         On("CopyID",()=>Copy(selected.Id,"已复制授权编号。"));
         On("Revoke",()=>Remove(false));
@@ -905,7 +913,7 @@ public class Desk {
     void RebuildTargetPills(string preferId=null){
         var panel=E<WrapPanel>("TargetPills");
         string keep=!string.IsNullOrEmpty(preferId)?preferId:selectedTargetId;
-        HostConfig chosen=hosts.FirstOrDefault(h=>h.Id==keep&&(reopening!=""||available.Contains(h.Id)))
+        HostConfig chosen=hosts.FirstOrDefault(h=>h.Id==keep&&(FromRecord||available.Contains(h.Id)))
             ??hosts.FirstOrDefault(h=>available.Contains(h.Id))
             ??hosts.FirstOrDefault();
         selectedTargetId=chosen==null?"":chosen.Id;
@@ -922,7 +930,7 @@ public class Desk {
                     Height=31,
                     Content=h.Label+"  ("+gcnt+")"+(avail?"":" · 占用中"),
                     IsChecked=active,
-                    IsEnabled=reopening==""&&avail,
+                    IsEnabled=!FromRecord&&avail,
                     Opacity=avail?1:.45,
                     Margin=new Thickness(0,0,4,2),
                     ToolTip=h.DropdownLabel
@@ -936,14 +944,14 @@ public class Desk {
                 panel.Children.Add(rb);
             }
             var wrap=E<FrameworkElement>("TargetPillsWrap");
-            wrap.IsEnabled=reopening=="";
-            wrap.Opacity=reopening==""?1:.75;
+            wrap.IsEnabled=!FromRecord;
+            wrap.Opacity=FromRecord ? 0.75:1;
             UpdateTargetHeader(chosen);
         }finally{rebuildingTargets=false;}
     }
 
     void UpdateTargetHeader(HostConfig h){
-        Txt("TargetCountBadge").Text=reopening!=""?"（沿用原主机）":(hosts.Count>1?("共 "+hosts.Count+" 台，点击切换"):"共 "+hosts.Count+" 台");
+        Txt("TargetCountBadge").Text=FromRecord?"（沿用原主机）":(hosts.Count>1?("共 "+hosts.Count+" 台，点击切换"):"共 "+hosts.Count+" 台");
         Txt("TargetMeta").Text=h==null?"":("TCP "+h.Port+(string.IsNullOrEmpty(h.SshHost)?"":("  ·  SSH "+h.SshHost)));
     }
 
@@ -1069,7 +1077,7 @@ public class Desk {
         }
     }
 
-    void Edit(bool yes,Row previous=null,string preferHostId=null){
+    void Edit(bool yes,Row previous=null,string preferHostId=null,bool rotate=false,bool liveEdit=false){
         CloseAdjust();
         CloseGpuAdjust();
         CloseBackup();
@@ -1084,18 +1092,24 @@ public class Desk {
             return;
         }
         editing=yes;
-        reopening=previous==null?"":previous.Id;
+        editingLive=liveEdit;
+        replacing=rotate?previous.Id:"";
+        Show("WorkChoice",previous!=null&&!rotate);
+        Btn("Confirm").Content=liveEdit?"保存并重连":rotate?"重开新授权":previous!=null?"修改并恢复":"确认开通";
+        bool fresh=previous==null||rotate;
+        reopening=fresh?"":previous.Id;
+        E<CheckBox>("Forever").IsEnabled=!liveEdit;
         modeSwitching=true;
         try{
-            string prevMode=previous==null?"easytier":previous.NetMode;
+            string prevMode=fresh?"easytier":previous.NetMode;
             E<RadioButton>("ModeEasyTier").IsChecked=prevMode=="easytier";
             E<RadioButton>("ModeTailscale").IsChecked=prevMode=="tailscale";
             E<RadioButton>("ModeLan").IsChecked=prevMode=="lan";
-            E<CheckBox>("EtLockDevice").IsChecked=previous==null?true:previous.EtLockDevice;
-            Show("ModeSwitch",previous==null);
-            Show("EasyTierPanel",prevMode=="easytier"&&previous==null);
-            Show("TailscalePanel",prevMode=="tailscale"&&previous==null);
-            Show("LanPanel",prevMode=="lan"&&previous==null);
+            E<CheckBox>("EtLockDevice").IsChecked=fresh||previous.EtLockDevice;
+            Show("ModeSwitch",fresh);
+            Show("EasyTierPanel",prevMode=="easytier"&&fresh);
+            Show("TailscalePanel",prevMode=="tailscale"&&fresh);
+            Show("LanPanel",prevMode=="lan"&&fresh);
         }finally{modeSwitching=false;}
         E<RadioButton>("AuthTab").IsChecked=true;Page();
         E<CheckBox>("Forever").IsChecked=false;
@@ -1111,11 +1125,13 @@ public class Desk {
         TargetChanged();
         E<RadioButton>("Personal").IsChecked=true;
         if(yes){
-            Show("Details",false);Show("Empty",false);Show("PeerFields",previous==null);Show("ReopenBanner",previous!=null);
-            Txt("Heading").Text=previous==null?"新建授权":"再次开通";
+            Show("Details",false);Show("Empty",false);Show("PeerFields",fresh);Show("ReopenBanner",previous!=null);
+            Txt("Heading").Text=rotate?"重开新授权":liveEdit?"调整资源与工作目录":previous==null?"新建授权":"修改并恢复";
             Txt("RequestGuide").Text="沿用原连接码与 SSH 别名。确认后开启新的使用时段，对方无需重新导入。";
             Status("选定主机与显卡后点「确认开通」，将自动复制加密连接码。");
-            if(previous==null){LoadEasyTierInfo(false);LoadPeers();ModeChanged();}
+            if(fresh){LoadEasyTierInfo(false);LoadPeers();ModeChanged();}
+            else Status("沿用原连接码，无需重新导入。");
+            if(liveEdit)Txt("RequestGuide").Text="保存会断开当前连接并停止任务。重新开通后沿用原连接码和原截止时间。";
             Enable();
             E<ScrollViewer>("Workspace").ScrollToTop();
             w.Dispatcher.BeginInvoke(DispatcherPriority.Loaded,new Action(()=>{
@@ -1126,10 +1142,31 @@ public class Desk {
         else {Filter();Status("仅管理本机创建的授权");}
     }
 
-    void OpenReopen(){
+    void DirectRestore(bool retry){
         Row r=selected;
-        if(r==null||!r.Closed||r.Archived||busy||!CanReopen(r))return;
-        Edit(true,r);
+        if(r==null||!r.Closed||r.Archived||busy||waiting||updateForced||!CanReopen(r))return;
+        waiting=true;busy=true;
+        Send(new {op="grant_direct",target=r.Target,source=r.Id,restore_saved=true,retry_resume=retry});
+        Status("正在恢复原授权、设备绑定和工作目录…");
+        Details();
+    }
+
+    void OpenReopen(bool rotate,bool live){
+        Row r=selected;
+        if(r==null||r.Archived||busy||waiting||updateForced||!available.Contains(r.Target))return;
+        if(live?(!r.Live||r.Changing):(!r.Closed||(!rotate&&!CanReopen(r))))return;
+        Edit(true,r,null,rotate,live);
+        var work=E<ComboBox>("WorkChoice");
+        work.Items.Clear();
+        if(!rotate){
+            work.Items.Add(new ComboBoxItem{Tag=r.Id,Content="沿用当前目录 · "+r.WorkspacePath});
+            foreach(var old in rows.Where(x=>x.Archived&&x.Target==r.Target&&x.Fp==r.Fp&&!string.IsNullOrEmpty(r.Fp)
+                &&(!x.Raw.ContainsKey("workspace_owner")||DictStr(x.Raw,"workspace_owner")==r.Profile))){
+                work.Items.Add(new ComboBoxItem{Tag=old.Id,Content="历史 · "+When(old.Start,"yyyy-MM-dd")+" · "+old.WorkspacePath});
+            }
+            work.Items.Add(new ComboBoxItem{Tag="new",Content="新建独立工作目录（保留旧目录）"});
+            work.SelectedIndex=0;
+        }
         Box("Who").Text=r.Who;Box("Purpose").Text=r.Purpose;
         E<RadioButton>("External").IsChecked=r.Role=="外借";
         E<RadioButton>("Personal").IsChecked=r.Role!="外借";
@@ -1140,7 +1177,7 @@ public class Desk {
         foreach(string p in r.RawGpus.Split(',')){int idx;if(int.TryParse(p.Trim(),out idx))prevCards.Add(idx);}
         RebuildEditorGpus(SelectedTargetHost(),prevCards);
         var prevExtraIds=new HashSet<string>(r.ExtraDirs.Select(x=>x.Id));
-        RebuildEditorExtraDirs(SelectedTargetHost(),prevExtraIds);
+        RebuildEditorExtraDirs(SelectedTargetHost(),rotate?new HashSet<string>():prevExtraIds);
         foreach(string field in new[]{"MemoryQuota","CpuQuota"}){
             string key=field=="MemoryQuota"?"memory":"cpu";
             string tag=r.Raw.ContainsKey(key)?Convert.ToString(r.Raw[key]):key=="memory"?"8":"2";
@@ -1182,6 +1219,7 @@ public class Desk {
             if(E<ComboBox>("PeerDevice").Items.Count==0)LoadPeers();
             else PeerDeviceChanged();
         }
+        if(replacing!="")Txt("RequestGuide").Text=RotateHint;
         Enable();
     }
 
@@ -1315,7 +1353,7 @@ public class Desk {
     }
 
     void PeerDeviceChanged(){
-        if(modeSwitching||!editing||SelectedNetMode()!="tailscale")return;
+        if(modeSwitching||!editing||reopening!=""||SelectedNetMode()!="tailscale")return;
         var item=E<ComboBox>("PeerDevice").SelectedItem as ComboBoxItem;
         if(item==null){Txt("PeerStatusText").Text="未选择目标设备";Enable();return;}
         var d=item.Tag as D;
@@ -1400,7 +1438,7 @@ public class Desk {
     void Enable(){
         var h=SelectedTargetHost();
         bool forever=Forever("Forever");
-        Box("Minutes").IsEnabled=!forever;
+        Box("Minutes").IsEnabled=!forever&&!editingLive;
         Box("Minutes").Opacity=forever?0.4:1;
         int m=0;bool good=forever||(int.TryParse(Box("Minutes").Text,out m)&&m>0&&m<=MaxMinutes);
         string ws=h==null?"目标主工作根目录":h.WorkspaceRoot;
@@ -1413,6 +1451,12 @@ public class Desk {
             :("对方首次连接时在 "+ws+"/ 下新建独立主目录；未访问则不建目录。");
         Txt("StorageNote").Foreground=Appearance.Paint(pickedExtras.Count>0?"Warning":"Body");
         Txt("Estimate").Text=Cards()==""?"请至少选择一张显卡":forever?"不过期   ·   需手动撤销，管理器须保持在线":good?"预计截止    "+DateTime.Now.AddMinutes(m).ToString("yyyy-MM-dd  HH:mm:ss"):"有效期为 1 至 525600 分钟，或勾选不过期";
+        var choice=E<ComboBox>("WorkChoice").SelectedItem as ComboBoxItem;
+        if(reopening!=""&&choice!=null&&Convert.ToString(choice.Tag)!="new"){
+            Txt("MainDirBadge").Text="沿用已保存的工作目录";
+            Txt("StorageNote").Text="复用所选目录内的文件。仅挂载已勾选的附加目录，取消勾选不会删除文件。";
+        }
+        if(editingLive)Txt("Estimate").Text="按原授权截止时间恢复，不延长有效期。";
         bool okHost=h!=null&&available.Contains(h.Id)&&!updateForced;
         string nm=SelectedNetMode();
         bool hasPeer=E<ComboBox>("PeerDevice").SelectedItem!=null;
@@ -1469,18 +1513,25 @@ public class Desk {
         var pickedIds=pickedExtras.Select(e=>e.Id).ToArray();
         string msg=ResourceText(memory,cpu,pickedExtras)+"\n";
         if(pickedExtras.Count>0) msg+="已选附加目录："+string.Join("、",pickedExtras.Select(e=>e.DisplayName+" ("+e.Path+")"))+"。\n";
-        msg+=reopening!=""?"沿用原连接码，对方已导入的别名可直接重连。\n":
+        msg+=replacing!=""?RotateHint+"\n":reopening!=""?"沿用原连接码，对方已导入的别名可直接重连。\n":
             "默认生成防篡改加密连接码（GPU-KEY-V1），开通后将自动复制到剪贴板。\n";
+        var choice=E<ComboBox>("WorkChoice").SelectedItem as ComboBoxItem;
+        string workspaceId=reopening!=""&&choice!=null?Convert.ToString(choice.Tag):"";
+        if(reopening!="")msg+=Convert.ToString(choice.Content)+"\n";
+        if(editingLive)msg+="保存会断开当前连接并停止运行中的任务。请确认已保存进度。\n";
         string portNote=netMode=="easytier"?"确认启动 EasyTier 独立沙箱通道并开通吗？":"确认通过端口 "+h.Port+" 开通吗？";
-        if(!Ask(h.Label+"  ·  "+role+"  ·  "+who+"\n"+purpose+"\n\n"+peerDesc+"\n\n"+msg+CardName(ids)+"   ·   "+(unlimited?"不过期（需手动撤销）":"有效 "+Span(minutes))+"\n"+portNote,"确认开通"))return;
+        if(!Ask(h.Label+"  ·  "+role+"  ·  "+who+"\n"+purpose+"\n\n"+peerDesc+"\n\n"+msg+CardName(ids)+"   ·   "+(editingLive?"按原截止时间恢复":unlimited?"不过期（需手动撤销）":"有效 "+Span(minutes))+"\n"+portNote,"确认开通"))return;
         waiting=true;busy=true;
         Send(new {
-            op="grant_direct",target=h.Id,source=reopening,net_mode=netMode,
+            op="grant_direct",target=h.Id,source=reopening,replace_source=replacing,net_mode=netMode,
+            workspace_unit=workspaceId,reconfigure=editingLive,
+            expected_created=selected==null?0:selected.Start,expected_revision=selected==null?0:selected.Revision,
             peer_ip=peerIp,lan_bind=lanBind,et_lock_device=etLock,et_relay=etRelay,
             role=role,who=who,purpose=purpose,minutes=minutes,unlimited=unlimited,
             gpus=ids,memory=memory,cpu=cpu,extra_dir_ids=pickedIds
         });
-        Edit(false);Status(netMode=="easytier"?"正在启动 EasyTier 通道并生成加密连接码…":"正在连接组机并生成加密连接码…");
+        bool reuseCode=reopening!="";
+        Edit(false);Status(reuseCode?"正在沿用原连接码和所选目录恢复授权…":netMode=="easytier"?"正在启动 EasyTier 通道并生成加密连接码…":"正在连接组机并生成加密连接码…");
     }
 
     void OpenAdjust(){
@@ -1678,11 +1729,11 @@ public class Desk {
         if(del&&files.Working){Alert("请等文件操作完成后再删除记录。");return;}
         string prompt;
         if(del){
-            prompt=(r.Closed?"":"会立即断开本次连接并停止任务。")+"将永久删除该授权在组机上的工作目录及其全部文件（不可恢复）。\n";
+            prompt=(r.Closed?"":"会立即断开本次连接并停止任务。")+"将永久删除该工作目录及其所有附加目录中的授权文件（包括已取消挂载的目录，不可恢复）。\n";
             if(r.Profile!="")prompt+="同时删除此记录和连接配置，对方导入的连接码将永久失效。";
             else prompt+=r.Archived?"同时移除本次历史记录。":"同时删除本机记录。";
             prompt+="\n若对方尚未连接过，组机未建目录，仅删除本机记录。对方 Tailscale 共享会保留。";
-        }else prompt="会立即断开本次连接并停止任务。保留组机上的工作目录（若已创建）及连接配置，再次开通后对方可直接复用原 SSH 别名重连。\n对方 Tailscale 共享会保留。";
+        }else prompt="会立即断开本次连接并停止任务。保留组机上的工作目录（若已创建）及连接配置，直接恢复后对方可复用原 SSH 别名重连。\n对方 Tailscale 共享会保留。";
         if(!Ask(r.HostLabel+"  ·  "+r.Who+"  ·  "+r.Purpose+"\n\n"+prompt+"\n\n确认继续吗？",del?Txt("RemoveText").Text:"提前撤销",true))return;
         Send(new {op=del?"delete":"revoke",unit=r.Id});
         Status(del?(r.Closed?"正在清理组机目录并删除记录…":"正在撤销授权并清理组机目录…"):"正在核实授权状态…");
@@ -1808,6 +1859,12 @@ public class Desk {
         Txt("AdjustGpuTitle").Text=changing?"确认中…":"调整显卡";
         Txt("Since").Text="创建   "+When(r.Start);Txt("Until").Text=r.Unlimited?(r.Live?"保持管理器在线，结束时手动撤销":"原定不过期"):"截止   "+When(r.End);
         Txt("Resources").Text=r.Resources;
+        Txt("WorkPath").Text=r.WorkspacePath;
+        Txt("AttachedPaths").Text=r.ExtraDirs.Count==0?"未开放":string.Join("、",r.ExtraDirs.Select(ed=>ed.DisplayName+" · "+ed.Path));
+        foreach(string key in new[]{"EditResources","EditStorage"}){
+            Show(key,r.Live&&r.HasCode);
+            Btn(key).IsEnabled=!busy&&!changing&&!waiting&&!exiting&&!updateForced;
+        }
         string devTxt=r.Device+"     ·     "+r.Peer;
         bool hasEtCh=r.NetMode=="easytier"||r.BackupMode=="easytier";
         if(hasEtCh){
@@ -1839,17 +1896,23 @@ public class Desk {
         Txt("CopyCodeText").Text=string.IsNullOrEmpty(r.CodeShort)?"复制连接码":("复制连接码 #"+r.CodeShort);
         Show("ClosedBar",r.Closed&&!r.Archived);
         Show("Reopen",r.Closed&&!r.Archived&&!string.IsNullOrEmpty(r.Profile));
-        Show("SavedCode",r.Closed&&!r.Archived&&r.HasCode);
+        Show("RetryResume",r.State=="待恢复"&&!r.Archived);
+        Show("ReplaceCode",r.Closed&&!r.Archived&&!string.IsNullOrEmpty(r.Profile));
+        Btn("ReplaceCode").IsEnabled=!busy&&!exiting&&!updateForced&&available.Contains(r.Target);
+        Btn("RetryResume").IsEnabled=!busy&&!exiting&&!updateForced&&CanReopen(r);
+        Show("EditRestore",r.Closed&&!r.Archived&&!string.IsNullOrEmpty(r.Profile));
+        Btn("EditRestore").IsEnabled=!busy&&!exiting&&!waiting&&!updateForced&&CanReopen(r);
         Show("ProfileHint",r.Live||r.Closed);
         Txt("ProfileHint").Text=r.Archived?"过往工作目录，用于查找或删除历史及对应目录。":
             !r.HasCode?"旧版历史记录，请直接新建授权生成新版加密连接码。":
-            r.Closed?"已断开，组机目录已保留。再次开通后对方原 SSH 别名直接复用；删除记录将同时删目录并作废该连接码。":
+            r.State=="待恢复"?"重试恢复保留原截止时间。"+DictStr(r.Raw,"resume_error"):
+            r.Closed?"直接恢复："+(r.Unlimited?"不过期":"从现在起 "+r.Period)+"，沿用原目录。前两项沿用原码，无需重新导入。重开新授权会换码，需重新导入并绑定设备。":
             r.BackupMode=="tailscale"?("已开启双通道容灾（EasyTier 主通道 + Tailscale 自动兜底，连接码 #"+r.CodeShort+"）。发给对方一键导入即可原地升级别名，EasyTier 异常时自动切换。"):
             r.BackupMode=="easytier"?("已开启双通道加速（EasyTier 加速主通道 + 原 Tailscale 自动兜底，连接码 #"+r.CodeShort+"）。原 Tailscale 仍可用，对方导入新码即可原地升级。"):
-            r.Reused?"已沿用原连接码（#"+r.CodeShort+"），对方无需重新导入。首次连接将新建本次工作目录。":
+            r.Reused?"已沿用原连接码（#"+r.CodeShort+"），对方无需重新导入。工作目录见下方。":
             ("已生成防篡改加密连接码（#"+r.CodeShort+"），微信 / QQ 粘贴发给对方，对方点「一键导入」即可连上。");
         Txt("ProfileHint").ToolTip=null;
-        Btn("Reopen").IsEnabled=!busy&&!exiting&&!updateForced&&CanReopen(r);
+        Btn("Reopen").IsEnabled=!busy&&!waiting&&!exiting&&!updateForced&&CanReopen(r);
         if(r.Closed&&!r.Archived&&!CanReopen(r))Txt("ProfileHint").Text="此设备在同一主机已有授权或该主机暂不可用。";
         Show("Revoke",r.Live||r.State=="待核实");
         Btn("Revoke").Content=r.Live?"提前撤销":"重试收回";
@@ -2173,7 +2236,7 @@ public class Desk {
          case "live":
             Box("Query").Clear();E<RadioButton>("All").IsChecked=true;Filter((string)m["unit"]);
             if(selected!=null&&selected.Reused){
-                Status("已再次开通，对方原连接直接复用。");
+                Status("已恢复，对方可用原 SSH 别名重连。");
             }else if(selected!=null&&selected.HasCode){
                 Status("已开通！正在自动复制加密连接码…");
                 RequestCode("auto_copy");

@@ -422,15 +422,15 @@
         <Button Name="Adjust" Margin="0,0,10,6" BorderBrush="{DynamicResource SelectedEdge}" Foreground="{DynamicResource Link}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE823;"/><TextBlock Name="AdjustTitle" Text="延长有效期"/></StackPanel></Button>
         <Button Name="AdjustGpus" Margin="0,0,10,6" BorderBrush="{DynamicResource SelectedEdge}" Foreground="{DynamicResource Link}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE950;"/><TextBlock Name="AdjustGpuTitle" Text="调整显卡"/></StackPanel></Button>
         <Button Name="BackupChannelBtn" Visibility="Collapsed" Margin="0,0,10,6" BorderBrush="{DynamicResource SelectedEdge}" Foreground="{DynamicResource Link}" ToolTip="不中断当前任务与工作目录，动态加绑 EasyTier / Tailscale 备用通道"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE8AB;"/><TextBlock Name="BackupChannelText" Text="+ 备用通道"/></StackPanel></Button>
-        <Button Name="EtUnbindBtn" Visibility="Collapsed" Margin="0,0,10,6" BorderBrush="{DynamicResource WarningEdge}" Foreground="{DynamicResource Warning}" ToolTip="解除当前已锁定的借用人设备，下一台接入的电脑将重新锁定"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE72E;"/><TextBlock Text="重置设备绑定"/></StackPanel></Button>
-        <Button Name="EtToggleLockBtn" Visibility="Collapsed" Margin="0,0,0,6" ToolTip="切换是否限制为单台设备接入"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE785;"/><TextBlock Name="EtToggleLockText" Text="关闭单机锁"/></StackPanel></Button>
        </WrapPanel>
-       <StackPanel Name="ClosedBar" Orientation="Horizontal" Visibility="Collapsed" Margin="0,16,0,0">
+       <WrapPanel Name="ClosedBar" Orientation="Horizontal" Visibility="Collapsed" Margin="0,16,0,0">
+        <Button Name="RetryResume" Margin="0,0,10,0" Content="重试恢复" ToolTip="保持原截止时间，不延长授权"/>
         <Button Name="Reopen" Style="{StaticResource primary}">
-         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE72C;"/><TextBlock Text="再次开通"/></StackPanel>
+         <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE72C;"/><TextBlock Text="直接恢复"/></StackPanel>
         </Button>
-        <Button Name="SavedCode" Margin="12,0,0,0" Content="复制原连接码"/>
-       </StackPanel>
+        <Button Name="EditRestore" Margin="12,0,0,0" Content="修改并恢复"/>
+        <Button Name="ReplaceCode" Margin="12,0,0,0" Content="重开新授权" Foreground="{DynamicResource Warning}" ToolTip="重新选择设备或网络。开通成功后旧码失效，需导入新码。"/>
+       </WrapPanel>
        <TextBlock Name="ProfileHint" Style="{StaticResource soft}" Margin="0,8,0,0" TextWrapping="Wrap"/>
        <Border Name="AdjustPanel" Visibility="Collapsed" CornerRadius="12" Background="{DynamicResource Inset}" BorderBrush="{DynamicResource Edge}" BorderThickness="1" Padding="17,14" Margin="0,14,0,0">
         <StackPanel>
@@ -485,11 +485,21 @@
        </Border>
        <DockPanel Margin="0,16,0,2">
         <Button Name="CopyPaths" DockPanel.Dock="Right" Height="30" Style="{StaticResource flat}" Foreground="{DynamicResource Link}" Content="复制组机路径"/>
-        <TextBlock Text="资源与连接" FontSize="16" FontWeight="SemiBold"/>
+        <TextBlock Text="资源与存储" FontSize="16" FontWeight="SemiBold"/>
        </DockPanel>
        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,12"><DockPanel>
         <TextBlock Style="{StaticResource icon}" Text="&#xE950;" Foreground="{DynamicResource Icon}"/><TextBlock Text="资源配额" Width="118" Style="{StaticResource soft}"/>
-        <TextBlock Name="Resources" FontSize="13" TextWrapping="Wrap"/>
+        <Button Name="EditResources" DockPanel.Dock="Right" Style="{StaticResource flat}" Foreground="{DynamicResource Link}" Content="调整配额" Height="28"/>
+        <TextBlock Name="Resources" FontSize="13" TextWrapping="Wrap" VerticalAlignment="Center"/>
+       </DockPanel></Border>
+       <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,10"><DockPanel>
+        <TextBlock Style="{StaticResource icon}" Text="&#xE8B7;" Foreground="{DynamicResource Icon}"/><TextBlock Text="主工作目录" Width="118" Style="{StaticResource soft}"/>
+        <Button Name="EditStorage" DockPanel.Dock="Right" Style="{StaticResource flat}" Foreground="{DynamicResource Link}" Content="更改目录" Height="28"/>
+        <TextBlock Name="WorkPath" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5"/>
+       </DockPanel></Border>
+       <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,10"><DockPanel>
+        <TextBlock Style="{StaticResource icon}" Text="&#xEDA2;" Foreground="{DynamicResource Icon}"/><TextBlock Text="附加目录" Width="118" Style="{StaticResource soft}"/>
+        <TextBlock Name="AttachedPaths" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="12.5"/>
        </DockPanel></Border>
        <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,13"><DockPanel>
 <TextBlock Style="{StaticResource icon}" Text="&#xE823;" Foreground="{DynamicResource Icon}"/><TextBlock Text="最近成功登录" Width="118" Style="{StaticResource soft}"/>
@@ -498,6 +508,11 @@
 <TextBlock Style="{StaticResource icon}" Text="&#xE770;" Foreground="{DynamicResource Icon}"/><TextBlock Text="来源设备" Width="118" Style="{StaticResource soft}"/>
 <Button DockPanel.Dock="Right" Style="{StaticResource flat}" Height="26" Name="RenameLeaseDevice" Content="改别名" Foreground="{DynamicResource Link}" Visibility="Collapsed" ToolTip="修改该 Tailscale 设备的本地显示别名（保存在 data\）"/>
 <TextBlock Name="Device" FontSize="13" TextWrapping="Wrap"/></DockPanel></Border>
+<Expander Header="更多 · 设备管理与授权信息" Foreground="{DynamicResource Muted}" Margin="0,12,0,0"><StackPanel>
+<WrapPanel Name="AdvancedDevice" Margin="0,10,0,0">
+        <Button Name="EtUnbindBtn" Visibility="Collapsed" Margin="0,0,10,6" BorderBrush="{DynamicResource WarningEdge}" Foreground="{DynamicResource Warning}" ToolTip="解除当前已锁定的借用人设备，下一台接入的电脑将重新锁定"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE72E;"/><TextBlock Text="重置设备绑定"/></StackPanel></Button>
+        <Button Name="EtToggleLockBtn" Visibility="Collapsed" Margin="0,0,0,6" ToolTip="切换是否限制为单台设备接入"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE785;"/><TextBlock Name="EtToggleLockText" Text="关闭单机锁"/></StackPanel></Button>
+</WrapPanel>
 <Border BorderBrush="{DynamicResource Line}" BorderThickness="0,0,0,1" Padding="0,13"><DockPanel>
 <TextBlock Style="{StaticResource icon}" Text="&#xE928;" Foreground="{DynamicResource Icon}"/><TextBlock Text="公钥指纹" Width="118" Style="{StaticResource soft}"/>
 <TextBlock Name="Fingerprint" FontSize="13" FontFamily="Consolas" TextWrapping="Wrap"/></DockPanel></Border>
@@ -505,6 +520,7 @@
 <TextBlock Style="{StaticResource icon}" Text="&#xE8EC;" Foreground="{DynamicResource Icon}"/><TextBlock Text="授权编号" Width="118" Style="{StaticResource soft}"/>
 <Button DockPanel.Dock="Right" Style="{StaticResource flat}" Height="26" Name="CopyID" Content="复制" Foreground="{DynamicResource Link}"/>
 <TextBlock Name="Unit" FontSize="13" FontFamily="Consolas" TextWrapping="Wrap"/></DockPanel></Border>
+       </StackPanel></Expander>
        <DockPanel Margin="0,14,0,0">
         <Button Name="Remove" Style="{StaticResource flat}" DockPanel.Dock="Right" Foreground="{DynamicResource Danger}"><StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource icon}" Text="&#xE74D;"/><TextBlock Name="RemoveText" Text="删除记录"/></StackPanel></Button>
         <Button Name="Revoke" BorderBrush="{DynamicResource DangerEdge}" Foreground="{DynamicResource Danger}" HorizontalAlignment="Left" Content="提前撤销"/>
@@ -638,6 +654,7 @@
          <TextBlock Text="目录权限" FontWeight="SemiBold" Margin="0,0,16,0"/>
          <TextBlock Name="MainDirBadge" Text="主工作目录（$HOME）已默认开启" Foreground="{DynamicResource Body}"/>
         </DockPanel>
+        <ComboBox Name="WorkChoice" Visibility="Collapsed" Height="34" Margin="0,8,0,3" ToolTip="历史目录仅限当前连接身份。新建目录不会删除旧文件。"/>
         <StackPanel Name="ExtraDirsSection" Visibility="Collapsed" Margin="0,7,0,0">
          <TextBlock Text="可选附加目录（按需勾选，默认不开放）：" FontSize="12.5" FontWeight="SemiBold" Foreground="{DynamicResource Body}" Margin="0,0,0,4"/>
          <WrapPanel Name="ExtraDirsPanel"/>

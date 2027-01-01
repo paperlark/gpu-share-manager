@@ -189,7 +189,8 @@ class LeaseTests(LocalCase):
             ts_backup_peer="100.64.0.9" if backup_mode == "tailscale" else "",
         )
 
-    def test_auto_resume_disabled_by_default_closes_without_reopen(self):
+    def test_auto_resume_explicitly_disabled_closes_without_reopen(self):
+        leases.hosts_store.save_settings({"auto_resume": False})
         self._seed_resumable(A, expires=None, resume_on_start=True)
         with patch.object(leases, "audit", return_value={"closed": True}), \
                 patch.object(self.mgr, "grant") as grant_mock:
@@ -199,8 +200,7 @@ class LeaseTests(LocalCase):
         self.assertFalse(self.mgr.rows[A]["resume_on_start"])
         grant_mock.assert_not_called()
 
-    def test_auto_resume_reopens_unexpired_when_enabled_and_skips_expired_or_manual(self):
-        leases.hosts_store.save_settings({"auto_resume": True})
+    def test_auto_resume_reopens_unexpired_by_default_and_skips_expired_or_manual(self):
         self.mgr._resume_retry_delays = (0,)
         # A: unexpired & interrupted -> should auto-resume
         self._seed_resumable(A, expires=time.time() + 3600, resume_on_start=True)
@@ -231,6 +231,21 @@ class LeaseTests(LocalCase):
         self.assertGreaterEqual(args[3], 55)
         self.assertEqual(self.mgr.rows[B]["state"], "已到期")
         self.assertEqual(self.mgr.rows[c_unit]["state"], "已撤销")
+
+    def test_failed_upgrade_is_retryable_and_not_reported_as_revoked(self):
+        self.mgr._resume_retry_delays = (0,)
+        self._seed_resumable(A, expires=time.time() + 3600)
+        leases.hosts_store.save_settings({"auto_resume": False})
+        with patch.object(leases, "audit", return_value={"closed": True}), \
+                patch.object(self.mgr, "grant", side_effect=RuntimeError("测试主机离线")):
+            self.mgr.recover(force_resume_upgrade=True)
+            deadline = time.monotonic() + 3
+            while not self.mgr.snapshot_row(A).get("resume_error") and time.monotonic() < deadline:
+                time.sleep(.02)
+        row = self.mgr.snapshot_row(A)
+        self.assertEqual(row["state"], "待恢复")
+        self.assertIn("测试主机离线", row["resume_error"])
+        self.assertEqual(row["sealed_code"], "sealed")
 
     def test_shutdown_preserve_for_resume_marks_live_but_skips_revoking(self):
         self.record(A, "使用中")
@@ -311,8 +326,14 @@ class LeaseTests(LocalCase):
         self.assertFalse(leases.hosts_store.has_recent_upgrade_resume_marker(max_age_sec=600.0))
         self.assertFalse(marker.exists())
 
+    def test_manual_shutdown_clears_resume_even_before_cleanup(self):
+        self.record(A)
+        self.mgr.update(A, resume_on_start=True)
+        self.mgr.prepare_shutdown()
+        self.assertFalse(self.mgr.snapshot_row(A)["resume_on_start"])
+
     def test_settings_roundtrip_via_service_core(self):
-        self.assertFalse(self.core.get_settings()["auto_resume"])
+        self.assertTrue(self.core.get_settings()["auto_resume"])
         res = self.core.update_settings({"auto_resume": True})
         self.assertTrue(res["settings"]["auto_resume"])
         self.assertTrue(self.core.get_state()["settings"]["auto_resume"])

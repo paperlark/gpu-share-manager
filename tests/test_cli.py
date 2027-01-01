@@ -93,15 +93,15 @@ assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
         code, tag, body = state(headers)
         self.assertEqual(code, 200)
         self.assertTrue(tag)
-        self.assertFalse(json.loads(body)["settings"]["auto_resume"])
+        self.assertTrue(json.loads(body)["settings"]["auto_resume"])
         headers["If-None-Match"] = tag
         self.assertEqual(state(headers), (304, tag, b""))
         self.assertEqual(state({"If-None-Match": tag})[0], 401)
-        server.core.update_settings({"auto_resume": True})
+        server.core.update_settings({"auto_resume": False})
         code, new_tag, body = state(headers)
         self.assertEqual(code, 200)
         self.assertNotEqual(tag, new_tag)
-        self.assertTrue(json.loads(body)["settings"]["auto_resume"])
+        self.assertFalse(json.loads(body)["settings"]["auto_resume"])
 
     def test_immediate_operations_reuse_the_confirmed_daemon(self):
         info = {"port": 24088}

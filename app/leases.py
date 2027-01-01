@@ -279,6 +279,7 @@ class Manager:
         self.preserve_for_upgrade = False
         self.workers = 0
         self.delete_after = set()
+        self.opening = {}
         self.sessions = {}
         self.listeners = {}
         self.et_tunnels = {}
@@ -318,12 +319,18 @@ class Manager:
             if self.loop is None:
                 self.loop = asyncio.new_event_loop()
                 self.listener_lock = asyncio.Lock()
-                threading.Thread(target=self.loop.run_forever, daemon=True).start()
+                def serve(loop):
+                    try:
+                        loop.run_forever()
+                    finally:
+                        loop.close()
+                threading.Thread(target=serve, args=(self.loop,), daemon=True).start()
             return self.loop
 
     _resume_retry_delays = (0, 5, 10, 15)
 
-    def shutdown(self, preserve_for_resume=False, *, upgrade=False):
+    def prepare_shutdown(self, preserve_for_resume=False, *, upgrade=False):
+        """Persist every host's decision before any worker starts its final cleanup."""
         if preserve_for_resume:
             with self.guard:
                 self.preserve_on_stop = True
@@ -342,11 +349,24 @@ class Manager:
                             changed = True
                 if changed:
                     self.save(rows)
+        else:
+            with self.guard:
+                changes = {
+                    unit: dict(row, resume_on_start=False, resume_after_upgrade=False)
+                    for unit, row in self.rows.items()
+                    if row["state"] not in CLOSED and row.get("resume_on_start")
+                }
+                if changes:
+                    self.save(dict(self.rows, **changes))
         self.stop_event.set()
+
+    def shutdown(self, preserve_for_resume=False, *, upgrade=False):
+        if not self.stop_event.is_set():
+            self.prepare_shutdown(preserve_for_resume, upgrade=upgrade)
         deadline = time.monotonic() + (4.5 if preserve_for_resume else 60.0)
         while self.busy and time.monotonic() < deadline:
             time.sleep(.1)
-        if self.loop is not None:
+        if self.loop is not None and not self.loop.is_closed():
             self.loop.call_soon_threadsafe(self.loop.stop)
 
     def save(self, rows):
@@ -692,15 +712,25 @@ class Manager:
         with self.guard:
             rows = self.rows.copy()
             source = info.get("source")
-            if source:
+            if source and source != unit:
+                # A simultaneous reopen/rotation must not revive a consumed identity.
+                if source not in rows or rows[source].get("archived") or rows[source]["state"] not in CLOSED:
+                    raise ValueError("原授权已变化，请刷新记录后重试。")
                 old = rows[source].copy()
+                old["workspace_owner"] = old.get("profile_id")
+                if old["state"] == "待恢复":
+                    old["state"] = "已停止"
+                old.pop("resume_error", None)
                 for field in ("profile_id", "sealed_profile", "sealed_code", "sealed_et_room", "has_code",
-                              "public_key", "peer_id", "relay_ip", "reused", "resume_on_start", "resume_after_upgrade"):
+                              "public_key", "peer_id", "relay_ip", "reused", "resume_on_start", "resume_after_upgrade",
+                              "ts_backup_peer_id", "ts_backup_bind", "et_bound_id", "et_peer_ts_id"):
                     old.pop(field, None)
                 old["archived"] = True
                 rows[source] = old
+            if source == unit and (unit not in rows or rows[unit]["state"] not in CLOSED or rows[unit].get("archived")):
+                raise ValueError("原授权已变化，请刷新记录后重试。")
             rows[unit] = dict(
-                rows[unit],
+                info.get("pending_row") or rows[unit],
                 state="使用中",
                 port=port,
                 archived=False,
@@ -708,6 +738,8 @@ class Manager:
                 **info.get("identity", {}),
             )
             self.save(rows)
+            info["committed"] = True
+            self._release_opening(info.get("reservation"))
             self.events.put(("resumed" if info.get("auto_resumed") else "live", unit))
 
     def archive_event(self, unit, result):
@@ -747,15 +779,26 @@ class Manager:
         validate_unit(unit)
         with self.guard:
             row = self.rows.get(unit)
-            if not row or row["state"] not in CLOSED:
+            if not row or row["state"] not in CLOSED or unit in self.opening or unit in self.sessions:
                 raise RuntimeError("服务尚未确认关闭，暂不能删除。")
-        return self.run_task(self.purge_and_delete, unit)
+            reservation = self._reserve_opening([unit])
+        try:
+            return self.run_task(self.purge_and_delete, unit, reservation)
+        except Exception:
+            self._release_opening(reservation)
+            raise
 
-    def purge_and_delete(self, unit):
+    def purge_and_delete(self, unit, reservation=None):
+        try:
+            self._purge_closed(unit)
+        finally:
+            self._release_opening(reservation)
+
+    def _purge_closed(self, unit):
         row = self.snapshot_row(unit)
         if not row or row["state"] not in CLOSED:
             raise RuntimeError("记录状态已变化，请重新选择。")
-        extra_dirs = hosts_store.resolve_row_extra_dirs(row, self.config)
+        extra_dirs = hosts_store.workspace_extra_dirs(row, self.config)
         purge_remote(unit, extra_dirs, target=self.target, origin=row.get("workspace_origin"))
         self.delete_closed(unit, force=True)
 
@@ -771,7 +814,7 @@ class Manager:
             if not self.rows[unit].get("profile_id"):
                 self.package(unit).unlink(missing_ok=True)
             if unit in self.delete_after:
-                extra_dirs = hosts_store.resolve_row_extra_dirs(self.rows[unit], self.config)
+                extra_dirs = hosts_store.workspace_extra_dirs(self.rows[unit], self.config)
                 purge_remote(unit, extra_dirs, target=self.target, origin=self.rows[unit].get("workspace_origin"))
                 self.delete_closed(unit, force=True)
         except Exception as exc:
@@ -791,7 +834,7 @@ class Manager:
         if not row.get("public_key") or not row.get("profile_id"):
             return False
         exp = row.get("expires")
-        if exp is not None and exp <= time.time() + 60:
+        if exp is not None and exp <= time.time() + 15:
             return False
         try:
             hosts_store.workspace_config(self.config, row.get("workspace_origin"))
@@ -814,15 +857,16 @@ class Manager:
                 minutes = 0
             else:
                 rem = orig_exp - time.time()
-                if rem < 60:
+                if rem < 15:
+                    with self.guard:
+                        if self.rows.get(source_unit, {}).get("state") == "待恢复":
+                            self.update(source_unit, state="已到期" if rem <= 0 else "已停止")
                     continue
                 unlimited = False
-                minutes = max(1, min(525600, int(round(rem / 60.0))))
+                minutes = max(1, min(525600, int(rem / 60.0)))
             self.reload_config()
-            cfg_extra_ids = {e["id"] for e in (self.config.get("extra_dirs") or [])}
             extra_ids = [
                 ed["id"] for ed in hosts_store.resolve_row_extra_dirs(orig, self.config)
-                if ed.get("id") in cfg_extra_ids
             ]
             net_mode = (orig.get("net_mode") or "tailscale").lower()
             peer_ip = orig.get("peer") or ""
@@ -893,21 +937,12 @@ class Manager:
                     last_err = "等待授权恢复超时。"
                     break
 
-            if resumed_unit:
-                if orig.get("backup_mode") == "tailscale" and orig.get("ts_backup_peer"):
-                    try:
-                        bfut = self.attach_backup(
-                            resumed_unit,
-                            backup_kind="tailscale",
-                            peer_ip=str(orig["ts_backup_peer"]),
-                        )
-                        bfut.result(timeout=20)
-                    except Exception as exc:
-                        self.events.put((
-                            "warn",
-                            f"{who} 已恢复 EasyTier 主通道，但自动恢复 Tailscale 备用通道失败：{describe(exc)}",
-                        ))
-            elif last_err and not self.stop_event.is_set():
+            if not resumed_unit and last_err and not self.stop_event.is_set():
+                with self.guard:
+                    row = self.rows.get(source_unit)
+                    if row and row["state"] == "待恢复" and not row.get("archived"):
+                        expired = orig_exp is not None and orig_exp <= time.time()
+                        self.update(source_unit, state="已到期" if expired else "待恢复", resume_error=last_err)
                 self.events.put(("error", f"自动恢复 {who or source_unit} 失败：{last_err}"))
 
     def recover(self, *, force_resume_upgrade=False):
@@ -922,8 +957,12 @@ class Manager:
             want_resume = (auto_resume or from_upgrade) and self._can_auto_resume(orig)
             reason = "已到期" if row["expires"] is not None and time.time() >= row["expires"] else "已撤销"
             if not want_resume:
+                if reason != "已到期" and (auto_resume or from_upgrade) and orig.get("resume_on_start") and not orig.get("archived"):
+                    reason = "待恢复" if orig.get("profile_id") else "已停止"
                 try:
                     self.finish(unit, reason)
+                    if reason == "待恢复":
+                        self.update(unit, resume_error="请核对原主机、端口和剩余时长，再重试恢复。")
                 except Exception as exc:
                     # 一条授权未能收回时，其余记录仍需核实。
                     self.events.put(("error", f"{unit} · {describe(exc)}"))
@@ -936,7 +975,7 @@ class Manager:
                 if delay > 0 and self.stop_event.wait(delay):
                     return
                 try:
-                    self.finish(unit, reason)
+                    self.finish(unit, "待恢复")
                     finished = True
                     break
                 except Exception as exc:
@@ -1093,24 +1132,71 @@ class Manager:
         finally:
             self.events.put(("row", unit))
 
-    def reopen_check(self, unit):
+    def restore_request(self, data):
+        # Direct restore derives all quotas and network settings from trusted history.
+        if data.get("restore_saved") is not True:
+            return data
+        unit = validate_unit(data.get("source") or "")
+        row = self.reopen_check(unit)
+        unlimited = row.get("expires") is None
+        return dict(target=self.target, source=unit, role=row["role"], who=row["who"],
+                    purpose=row["purpose"], gpus=row["gpus"], cpu=row["cpu"], memory=row["memory"],
+                    unlimited=unlimited, minutes=0 if unlimited else row["minutes"], net_mode=row["net_mode"],
+                    retry_resume=data.get("retry_resume") is True,
+                    extra_dir_ids=[d["id"] for d in hosts_store.resolve_row_extra_dirs(row, self.config)])
+
+    def _reserve_opening(self, units):
+        with self.guard:
+            if any(u in self.opening for u in units):
+                raise ValueError("此授权或工作目录正在处理中，请稍后重试。")
+            token = object()
+            for u in units:
+                self.opening[u] = token
+            return token
+
+    def _release_opening(self, token):
+        with self.guard:
+            for u in [k for k, v in self.opening.items() if v is token]:
+                del self.opening[u]
+
+    def reopen_check(self, unit, *, replacing=False, live=False):
         rows = self.snapshot()
         row = rows.get(validate_unit(unit))
-        if not row or row["state"] not in CLOSED:
-            raise ValueError("只能从已结束的记录再次开通。")
+        if not row or (row["state"] != "使用中" if live else row["state"] not in CLOSED):
+            raise ValueError("授权状态已变化，请刷新记录后重试。")
         if row.get("archived"):
             raise ValueError("这是过往工作目录的历史。请选择“全部”中的授权记录。")
         if not row.get("public_key") or not row.get("profile_id"):
             raise ValueError("该旧版记录未保存可复用凭据，请直接新建授权。")
         hosts_store.workspace_config(self.config, row.get("workspace_origin"))
-        if row.get("net_mode") != "easytier" and row.get("port") != self.config["port"]:
+        if not replacing and row.get("net_mode") != "easytier" and row.get("port") != self.config["port"]:
             raise ValueError("主机监听端口已变化，无法沿用原连接码。请恢复原端口或新建授权。")
         return row
 
-    def grant(self, peer_ip, who, purpose, minutes, role, gpus="0", memory=24, cpu=8, share=False, *,
+    def grant(self, *args, **kwargs):
+        units = [validate_unit(kwargs[k]) for k in ("source", "replace_source", "workspace_unit")
+                 if kwargs.get(k) and kwargs[k] != "new"]
+        reservation = self._reserve_opening(units)
+        try:
+            return self._grant(*args, reservation=reservation, **kwargs)
+        except Exception as exc:
+            source = kwargs.get("source")
+            with self.guard:
+                row = self.rows.get(source)
+                if (row and row["state"] == "待恢复" and self.opening.get(source) is reservation
+                        and not row.get("archived")):
+                    expired = row["expires"] is not None and row["expires"] <= time.time()
+                    self.update(source, state="已到期" if expired else "待恢复", resume_error=describe(exc))
+            raise
+        finally:
+            self._release_opening(reservation)
+
+    def _grant(self, peer_ip, who, purpose, minutes, role, gpus="0", memory=24, cpu=8, share=False, *,
               extra_dir_ids=None, demo_seconds=0, unlimited=False, expected_peer_id=None, source=None,
               net_mode="tailscale", lan_bind="", et_lock_device=True, et_relay="", on_live=None,
-              auto_resumed=False):
+              auto_resumed=False, replace_source=None, retry_resume=False,
+              workspace_unit=None, reconfigure=False, expected_created=None, expected_revision=None,
+              reservation=None):
         import asyncio
         from client_profile import prepare
         import easytier_engine
@@ -1146,12 +1232,62 @@ class Manager:
             raise ValueError("请填写使用人和 1 至 525600 分钟的时长，或勾选不过期。")
 
         previous = {}
+        if not source and (workspace_unit or reconfigure):
+            raise ValueError("新授权只能使用新工作目录。")
+        if replace_source:
+            if source or demo_seconds or auto_resumed or retry_resume:
+                raise ValueError("换码和沿用原码不能同时进行。")
+            self.reopen_check(replace_source, replacing=True)
+        if retry_resume and not source:
+            raise ValueError("请指定待恢复的授权。")
         if source:
-            previous = self.reopen_check(source)
+            previous = self.reopen_check(source, live=reconfigure)
+            if auto_resumed and previous["state"] != "待恢复":
+                raise ValueError("恢复请求已失效。")
+            if retry_resume:
+                if previous["state"] != "待恢复":
+                    raise ValueError("此授权已不在待恢复列表中。")
+                unlimited = previous["expires"] is None
             net_mode = previous.get("net_mode") or "tailscale"
             peer_ip = previous.get("peer") or peer_ip
             if net_mode == "lan" and not lan_bind:
                 lan_bind = previous.get("relay_ip") or ""
+
+        # A workspace has exactly one record and systemd unit. Reuse that unit only
+        # after its service is stopped. Credentials are moved atomically on activation.
+        workspace_unit = None if workspace_unit == "new" else (workspace_unit or source)
+        workspace_row = {}
+        storage = {}
+        if workspace_unit:
+            workspace_row = self.snapshot_row(validate_unit(workspace_unit)) or {}
+            if workspace_unit != source and not (
+                    workspace_row.get("archived") and workspace_row.get("state") in CLOSED
+                    and workspace_row.get("fingerprint") == previous.get("fingerprint")
+                    and previous.get("fingerprint")
+                    and workspace_row.get("workspace_owner", previous["profile_id"]) == previous["profile_id"]):
+                raise ValueError("只能选择该连接身份在本主机上的历史目录。")
+            hosts_store.workspace_config(self.config, workspace_row.get("workspace_origin"))
+            storage = {d["id"]: d for d in hosts_store.workspace_extra_dirs(workspace_row, self.config)}
+            for eid in selected_ids:
+                if eid in storage and (storage[eid]["path"] != by_id[eid]["path"] or
+                        bool(storage[eid].get("require_mount")) != bool(by_id[eid].get("require_mount"))):
+                    raise ValueError("原附加目录配置已变化，请核对后重试或新建工作目录。")
+        if reconfigure:
+            if memory not in (0, 8, 16, 24, 32, 64, 128) or cpu not in (0, 2, 4, 8, 12, 16, 24, 32):
+                raise ValueError("请检查内存和 CPU 配额。")
+            with self.guard:
+                current = self.rows[source]
+                if (current["state"] != "使用中" or self.sessions[source].changing
+                        or abs(current["created"] - float(expected_created or 0)) > 0.00001 or current["revision"] != expected_revision
+                        or (current["expires"] is not None and current["expires"] <= time.time() + 15)):
+                    raise ValueError("授权已变化或即将到期，请刷新后重试。")
+                stopped = self.revoke(source)
+            stopped.result(timeout=40)
+            self.update(source, state="待恢复", resume_error="正在应用资源与目录配置。")
+            if self.stop_event.is_set():
+                return
+            previous = self.reopen_check(source)
+            unlimited = previous["expires"] is None
 
         net_mode = str(net_mode or "tailscale").lower()
         if net_mode not in ("tailscale", "lan", "easytier"):
@@ -1175,9 +1311,12 @@ class Manager:
         elif net_mode == "easytier":
             easytier_engine.ensure_easytier_installed(allow_download=True)
             prev_room = self._unseal_et_room(previous) if previous else None
-            if previous and prev_room is None:
+            if previous and (not prev_room or not all(prev_room.get(k) for k in ("n", "s", "hip", "hp", "peers"))):
                 raise ValueError("无法解锁原 EasyTier 通道配置，请新建授权。")
             if previous:
+                # Validate the saved SSH identity before reserving the local port.
+                prev_peer = f"{prev_room['hip']}:{prev_room['hp']}"
+                profile, identity = prepare(self.root, previous, key, prev_peer, f"et:{prev_room['n']}", "127.0.0.1", self.target)
                 et_lock_device = bool(previous.get("et_lock_device", True))
                 et_room = easytier_engine.make_room_config(
                     previous["profile_id"], prev_room.get("peers") or [],
@@ -1197,8 +1336,13 @@ class Manager:
                 device = f"EasyTier · {bound_name}（已锁单机）" if bound_name else "EasyTier · 等待首台设备接入并锁定"
             else:
                 device = f"EasyTier · {bound_name}（不限设备）" if bound_name else "EasyTier · 凭码接入（不限设备）"
-            profile, identity = prepare(self.root, previous, key, peer, peer_id, bind, self.target)
-            sealed_et = self._seal_et_room(identity["profile_id"], peer_id, et_room)
+            try:
+                if not previous:
+                    profile, identity = prepare(self.root, previous, key, peer, peer_id, bind, self.target)
+                sealed_et = self._seal_et_room(identity["profile_id"], peer_id, et_room)
+            except Exception:
+                easytier_engine.release_room_reservation(et_room)
+                raise
             identity.update(
                 public_key=key,
                 peer_id=peer_id,
@@ -1254,18 +1398,52 @@ class Manager:
                 code_tag=previous.get("code_tag", ""),
             )
 
+        # Reuse both endpoints encoded in the existing link. Re-attaching a fresh
+        # backup would silently change the room or the Tailscale identity.
+        backup = previous.get("backup_mode") or ""
+        if backup == "easytier" and net_mode == "tailscale":
+            prev_room = self._unseal_et_room(previous)
+            if not prev_room or not all(prev_room.get(k) for k in ("n", "s", "hip", "hp", "peers")):
+                raise ValueError("原 EasyTier 备用通道配置不完整，请换码后重新导入。")
+            identity.update({k: previous[k] for k in (
+                "sealed_et_room", "et_lock_device", "et_relays", "et_host_vip",
+                "et_bound_id", "et_bound_name", "et_peer_ts_id", "ts_same_machine",
+            ) if k in previous})
+            et_room = easytier_engine.make_room_config(
+                previous["profile_id"], prev_room["peers"],
+                lock_device=bool(previous.get("et_lock_device", True)), existing=prev_room,
+            )
+        elif backup == "tailscale" and net_mode == "easytier":
+            identity.update({k: previous[k] for k in (
+                "ts_backup_peer", "ts_backup_peer_id", "ts_backup_bind", "ts_backup_port",
+                "ts_backup_device", "ts_backup_device_base", "et_peer_ts_id", "ts_same_machine",
+            ) if k in previous})
+        if backup:
+            identity["backup_mode"] = backup
+
         session = Session()
         unit = None
         try:
-            with gateway.lease(key, (0 if unlimited else demo_seconds or minutes * 60), bool(demo_seconds),
+            seconds = 0 if unlimited else demo_seconds or minutes * 60
+            # Compute remaining time after network checks, on every attempt.
+            if (auto_resumed or retry_resume or reconfigure) and previous.get("expires") is not None:
+                seconds = int(previous["expires"] - time.time())
+                if seconds < 15:
+                    raise ValueError("原授权已到期或剩余不足 15 秒，请手动再次开通。")
+                minutes = previous.get("minutes") or (seconds + 59) // 60
+                unlimited = False
+            if self.stop_event.is_set():
+                return
+            with gateway.lease(key, seconds, bool(demo_seconds),
                                gpus, memory, cpu, False, managed=True, profile=profile,
                                profile_id=identity.get("profile_id"), target=self.target,
-                               extra_dir_ids=selected_ids) as info:
+                               extra_dir_ids=selected_ids, workspace_unit=workspace_unit,
+                               workspace_origin=workspace_row.get("workspace_origin")) as info:
                 unit = validate_unit(info["unit"])
                 with self.guard:
                     self.sessions[unit] = session
                 info.update(
-                    source=source,
+                    source=source or replace_source, reservation=reservation,
                     on_live=on_live,
                     identity=identity,
                     client_private=client_private,
@@ -1297,8 +1475,10 @@ class Manager:
                         et_blocked_count=0,
                         et_last_blocked="",
                     )
-                self.update(unit, who=who_clean, purpose=purpose_clean, role=role, target=self.target,
-                            workspace_origin=hosts_store.workspace_origin(self.config),
+                storage.update({d["id"]: d for d in granted_extras})
+                pending_row = dict(who=who_clean, purpose=purpose_clean, role=role, target=self.target,
+                            storage_dirs=list(storage.values()),
+                            workspace_origin=workspace_row.get("workspace_origin") or hosts_store.workspace_origin(self.config),
                             minutes=None if unlimited else minutes, revision=0, keep_error=False, peer=peer,
                             net_mode=net_mode, fingerprint=fingerprint, device=device, gpus=gpus,
                             memory=memory, cpu=cpu, share=bool(granted_extras), extra_dirs=granted_extras,
@@ -1307,6 +1487,11 @@ class Manager:
                             backup_mode="", ts_backup_peer="", ts_backup_peer_id="", ts_backup_bind="",
                             ts_backup_port=0, ts_backup_device="", ts_same_machine=None, et_peer_ts_id="",
                             **extra_row)
+                if workspace_unit:
+                    pending_row["used"] = workspace_row.get("used", 0)
+                    info["pending_row"] = pending_row
+                else:
+                    self.update(unit, **pending_row)
                 port = 0 if demo_seconds else (int(et_room["hp"]) if (net_mode == "easytier" and et_room) else int(self.config["port"]))
                 asyncio.run_coroutine_threadsafe(self.bridge(info, bind, peer, port), self.event_loop()).result()
         finally:
@@ -1316,7 +1501,7 @@ class Manager:
                 with self.guard:
                     self.sessions.pop(unit, None)
                 row = self.snapshot_row(unit)
-                if row:
+                if row and (not workspace_unit or info.get("committed")):
                     if self.preserve_on_stop and not session.stop.is_set():
                         if row.get("state") not in CLOSED:
                             extra = {"resume_after_upgrade": True} if self.preserve_for_upgrade else {}
@@ -1686,8 +1871,23 @@ class Manager:
         keeper = asyncio.create_task(keep_alive())
         try:
             actual = listener.server.sockets[0].getsockname()[1]
+            ident = info.get("identity") or {}
+            if ident.get("backup_mode") == "tailscale":
+                from request_info import check_tailscale_peer
+                ts_peer = ident.get("ts_backup_peer", "")
+                node, ts_bind, _, _ = await asyncio.to_thread(check_tailscale_peer, ts_peer)
+                if (node["ID"] != ident.get("ts_backup_peer_id") or ts_bind != ident.get("ts_backup_bind")
+                        or self.config["port"] != ident.get("ts_backup_port")):
+                    raise ValueError("原 Tailscale 备用设备或地址已变化，请检查原设备或换码。")
+                ts_cfg.update(peer=ts_peer, peer_id=node["ID"], bind=ts_bind)
+                await _attach_channel(ts_bind, self.config["port"], _norm_ip(ts_peer),
+                                      make_accept("tailscale", ts_peer, ts_bind))
+            if ident.get("backup_mode") == "easytier":
+                await _attach_channel("127.0.0.1", int(et_room["hp"]), "127.0.0.1",
+                                      make_accept("easytier", "127.0.0.1", "127.0.0.1"))
             if primary_mode == "easytier":
                 et_room["hp"] = actual
+            if et_room:
                 et_tunnel = easytier_engine.HostTunnel(et_room, unit)
                 await asyncio.to_thread(et_tunnel.start)
                 with self.guard:
@@ -1750,7 +1950,7 @@ class Manager:
                 extra = {"resume_after_upgrade": True} if self.preserve_for_upgrade else {}
                 self.update(unit, state="待核实", resume_on_start=True, **extra)
             else:
-                self.update(unit, state="收回中")
+                self.update(unit, state="收回中", resume_on_start=False, resume_after_upgrade=False)
         finally:
             accepting = False
             if et_tunnel is not None:

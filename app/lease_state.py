@@ -8,9 +8,9 @@ import hosts_store
 CONTROLLER = Path(__file__).resolve().parent / "gateway" / "access.py"
 GENERIC_PEER_HOSTS = {"device-of-shared-to-user", "shared-to-user", "localhost"}
 UNIT = re.compile(r"gpu-lease-[a-f0-9]{16}")
-CLOSED = {"已撤销", "已到期", "已停止"}
+CLOSED = {"已撤销", "已到期", "已停止", "待恢复"}
 _PRIVATE_FIELDS = (
-    "public_key", "peer_id", "sealed_profile", "sealed_code", "sealed_et_room",
+    "storage_dirs", "public_key", "peer_id", "sealed_profile", "sealed_code", "sealed_et_room",
     "relay_ip", "ts_backup_peer_id", "ts_backup_bind", "workspace_origin",
 )
 

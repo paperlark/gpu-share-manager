@@ -88,8 +88,15 @@ def _connect_and_handshake(
                 restarted = True
                 try:
                     cst = easytier_engine.client_tunnel_status(alias)
-                    if (not cst.get("running")) or int(cst.get("relays_up") or 0) == 0:
-                        nst = easytier_engine.ensure_client_tunnel(alias, wait_ready=8.0, force_restart=True)
+                    # Public relays can remain reachable after the host has restarted.
+                    # Do not interrupt a visible host, or another SSH client's repair.
+                    if cst.get("running") and cst.get("local_port") != cur_port:
+                        cur_port = int(cst["local_port"])
+                        continue
+                    if not cst.get("running") or not cst.get("host_visible"):
+                        nst = easytier_engine.ensure_client_tunnel(
+                            alias, wait_ready=5.0, force_restart=True, expected_pid=cst.get("pid") or 0,
+                        )
                         cur_port = int(nst["local_port"])
                         continue
                 except Exception:

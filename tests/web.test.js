@@ -433,10 +433,47 @@ test('未接管的主机不显示为空闲，新建授权只选择可用主机',
   assert.match(el('toast').textContent, /不可用|未接管/);
 });
 
+test('直接恢复跳过表单，始终从原记录读取配置', async () => {
+  const {ui, el, state, requests} = grantPage();
+  ui.switchTab = () => {};
+  ui.api = async (method, url, body) => {
+    requests.push({url, ...body});
+    return {unit:A, state:state.state};
+  };
+  await ui.directRestore(A, false, el('restore'));
+  assert.deepEqual(requests.at(-1), {url:'/api/leases/grant', target:'one', source:A,
+    restore_saved:true, retry_resume:false, wait_live:true});
+  assert.notEqual(el('grantModal').style.display, 'flex');
+});
+
+test('换码单独确认、保留原主机，取消后不会污染沿用原码和普通开通', async () => {
+  const { ui, el, state, requests } = grantPage();
+  await ui.openGrantModal(A, null, 'replace');
+  assert.equal(el('gHost').disabled, true);
+  assert.equal(el('gNetModeField').style.display, 'flex');
+  assert.match(el('gReopenNote').textContent, /永久失效/);
+  assert.equal(state.grantSource, null);
+  assert.equal(state.replaceSource, A);
+  ui.confirm = () => false;
+  await el('btnSubmitGrant').onclick();
+  assert.ok(!requests.some(r => r.url === '/api/leases/grant'));
+  await ui.openGrantModal(A);
+  assert.equal(state.replaceSource, null);
+  assert.equal(state.grantSource, A);
+  assert.equal(el('gNetModeField').style.display, 'none');
+  await ui.openGrantModal(A, null, 'live');
+  assert.equal(el('gUnlimited').disabled, true);
+  assert.equal(state.editingLive, true);
+  await ui.openGrantModal();
+  assert.equal(state.editingLive, false);
+  assert.equal(el('gUnlimited').disabled, false);
+  assert.equal(state.grantSource, null);
+});
+
 function grantPage() {
   const p = page();
   p.state.state.hosts = [{id:'one', enabled_gpus:[0], available:true}];
-  Object.assign(p.state.state.rows[0], {target:'one', role:'外借', memory:0, cpu:2, net_mode:'lan'});
+  Object.assign(p.state.state.rows[0], {target:'one', role:'外借', memory:0, cpu:2, net_mode:'lan', purpose:'训练'});
   p.ui.document.querySelectorAll = sel => sel === '#gGpus input:checked' ? [{value:'0'}] : [];
   return p;
 }

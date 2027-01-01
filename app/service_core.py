@@ -55,11 +55,7 @@ class ServiceCore:
             self.managers.clear()
             self.locks.clear()
         for m in mgrs:
-            if preserve_for_resume:
-                m.preserve_on_stop = True
-                if upgrade:
-                    m.preserve_for_upgrade = True
-            m.stop_event.set()
+            m.prepare_shutdown(preserve_for_resume, upgrade=upgrade)
         for m in mgrs:
             try:
                 m.shutdown(preserve_for_resume=preserve_for_resume, upgrade=upgrade)
@@ -352,6 +348,7 @@ class ServiceCore:
                 raise ValueError("该主机当前不可用或正在由另一个管理器实例负责，请检查「主机管理」。")
             manager = self.managers[target]
 
+        data = manager.restore_request(data)
         net_mode = str(data.get("net_mode") or "tailscale").lower()
         role = str(data.get("role") or "外借").strip()
         default_who = "EasyTier 借用人" if net_mode == "easytier" else ("局域网设备" if net_mode == "lan" else "")
@@ -377,7 +374,7 @@ class ServiceCore:
         expected_peer_id = None
 
         if source:
-            old_row = manager.reopen_check(source)
+            old_row = manager.reopen_check(source, live=data.get("reconfigure") is True)
             net_mode = old_row.get("net_mode") or "tailscale"
             peer_ip = old_row.get("peer") or ""
             if net_mode == "tailscale":
@@ -410,6 +407,12 @@ class ServiceCore:
                 unlimited=unlimited,
                 expected_peer_id=expected_peer_id,
                 source=source,
+                replace_source=data.get("replace_source") or None,
+                retry_resume=data.get("retry_resume") is True,
+                workspace_unit=data.get("workspace_unit") or None,
+                reconfigure=data.get("reconfigure") is True,
+                expected_created=data.get("expected_created"),
+                expected_revision=data.get("expected_revision"),
                 extra_dir_ids=extra_dir_ids,
                 net_mode=net_mode,
                 lan_bind=lan_bind,

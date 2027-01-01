@@ -4,6 +4,8 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
+import tempfile
 import time
 
 base = Path(__file__).resolve().parent
@@ -49,6 +51,42 @@ def _load_extra_dirs():
     return []
 
 
+def prior_roots():
+    if not (base / "reuse-workspace").exists():
+        return {}
+    ledger = workspace / ".gpu-lease-ids"
+    record = ledger / base.name
+    if not ledger.exists():
+        return {}
+    if ledger.resolve(strict=True) != ledger or ledger.stat().st_uid != os.getuid() or ledger.stat().st_mode & 0o077:
+        raise SystemExit("Workspace ledger must be private")
+    try:
+        fd = os.open(record, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return {}
+    with os.fdopen(fd, encoding="ascii") as stream:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise SystemExit("Invalid workspace receipt")
+        roots = json.load(stream)["roots"]
+        if not isinstance(roots, dict) or not roots:
+            raise SystemExit("Empty workspace receipt")
+        return roots
+
+
+def open_or_create(parent, folder, expected, created):
+    if expected is None:
+        # Never adopt an existing path without a valid receipt.
+        os.mkdir(folder.name, 0o700, dir_fd=parent)
+        created.append(folder)
+    st = os.stat(folder.name, dir_fd=parent, follow_symlinks=False)
+    ident = f"{st.st_dev}:{st.st_ino}"
+    if (not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077
+            or (expected is not None and ident != expected)):
+        raise SystemExit("Workspace changed, refusing to reuse it")
+    return ident
+
+
 def ensure_workspace():
     """Create the lease workspace directory, extra directories, and receipt lazily on first real SSH/SFTP access."""
     home_id_file = base / "home-id"
@@ -61,20 +99,16 @@ def ensure_workspace():
         if home_id_file.exists():
             return
         created = []
-        receipt = None
+        roots = prior_roots()
+        root_ids = dict(roots)  # Keep receipts for detached volumes; mount only the selected ones.
         try:
             if work.parent.resolve(strict=True) != work.parent:
                 raise SystemExit("Workspace parent changed")
             parent = os.open(work.parent, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
             try:
-                os.mkdir(work.name, 0o700, dir_fd=parent)
-                created.append(work)
-                home_id = os.stat(work.name, dir_fd=parent, follow_symlinks=False)
-                if home_id.st_uid != os.getuid() or home_id.st_mode & 0o077:
-                    raise SystemExit("Workspace must be private")
+                root_ids["Home"] = open_or_create(parent, work, roots.get("Home"), created)
             finally:
                 os.close(parent)
-            root_ids = {"Home": f"{home_id.st_dev}:{home_id.st_ino}"}
             extra_ids = {}
             for ed in _load_extra_dirs():
                 eid = str(ed["id"])
@@ -86,10 +120,7 @@ def ensure_workspace():
                 try:
                     if mp_dev is not None and os.fstat(parent_fd).st_dev != mp_dev:
                         raise SystemExit("Extra directory mount changed before creation")
-                    os.mkdir(base.name, 0o700, dir_fd=parent_fd)
-                    created.append(extra_base / base.name)
-                    identity = os.stat(base.name, dir_fd=parent_fd, follow_symlinks=False)
-                    ident_str = f"{identity.st_dev}:{identity.st_ino}"
+                    ident_str = open_or_create(parent_fd, extra_base / base.name, roots.get(eid), created)
                     root_ids[eid] = ident_str
                     extra_ids[eid] = ident_str
                 finally:
@@ -104,17 +135,23 @@ def ensure_workspace():
                 record = ledger / base.name
                 if str(record) != receipt_file.read_text():
                     raise SystemExit("Receipt path mismatch")
-                fd = os.open(record, os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_WRONLY | os.O_CLOEXEC, 0o600)
-                with os.fdopen(fd, "w", encoding="ascii") as stream:
-                    receipt = record
-                    created_ns = min(time.time_ns(), os.fstat(stream.fileno()).st_mtime_ns)
-                    json.dump({"roots": root_ids, "created": created_ns}, stream)
             if extra_ids:
                 (base / "extra-ids.json").write_text(json.dumps(extra_ids, ensure_ascii=True), encoding="ascii")
+            if receipt_file.exists():
+                fd, tmp = tempfile.mkstemp(dir=ledger)
+                try:
+                    with os.fdopen(fd, "w", encoding="ascii") as stream:
+                        created_ns = min(time.time_ns(), os.fstat(fd).st_mtime_ns)
+                        json.dump({"roots": root_ids, "created": created_ns}, stream)
+                    if roots:
+                        os.replace(tmp, record)
+                    else:
+                        os.link(tmp, record)
+                finally:
+                    Path(tmp).unlink(missing_ok=True)
+                created.clear()  # The receipt is now committed.
             home_id_file.write_text(root_ids["Home"])
         except BaseException:
-            if receipt is not None:
-                receipt.unlink(missing_ok=True)
             for folder in created:
                 try:
                     folder.rmdir()

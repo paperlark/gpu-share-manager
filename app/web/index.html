@@ -340,6 +340,11 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
         </select>
       </div>
     </div>
+    <div class="field" id="gWorkWrap" style="display:none">
+      <label for="gWork">主工作目录</label>
+      <select id="gWork"></select>
+      <span class="muted">只挂载勾选的附加目录。切换目录或取消勾选不会删除文件。</span>
+    </div>
     <div class="field" id="gExtraWrap" style="display:none">
       <label>附加目录（按需勾选，默认仅提供主工作目录）</label>
       <div class="check-group" id="gExtras"></div>
@@ -481,7 +486,7 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
       <div class="set-row set-row-top">
         <div>
           <div class="set-title">启动时自动恢复未关闭的授权</div>
-          <div class="set-hint">仅恢复关机、重启或异常退出中断且未过期的授权（复用原连接码）；手动「撤销」或正常停止不会恢复。</div>
+          <div class="set-hint">默认开启。关机、重启或异常退出后按原期限恢复。升级时即使关闭此项也会尝试恢复。已撤销、已到期或正常停止的授权除外。</div>
         </div>
         <input type="checkbox" id="setAutoResume" style="cursor:pointer;margin-top:3px">
       </div>
@@ -575,7 +580,7 @@ async function copyText(text, label = '已复制到剪贴板') {
 }
 function fmtRemain(row) {
   if (!row) return '';
-  if (['已撤销','已到期','已停止'].includes(row.state)) return row.state;
+  if (['已撤销','已到期','已停止','待恢复'].includes(row.state)) return row.state;
   if (row.expires == null) return '不过期';
   const left = Math.max(0, Math.floor(row.expires - Date.now() / 1000));
   const h = Math.floor(left / 3600), m = Math.floor((left % 3600) / 60), s = left % 60;
@@ -678,7 +683,7 @@ function renderLeaseList() {
   if (!st) return;
   const q = S.search.trim().toLowerCase();
   const rows = (st.rows || []).filter(r => {
-    const isClosed = ['已撤销','已到期','已停止'].includes(r.state);
+    const isClosed = ['已撤销','已到期','已停止','待恢复'].includes(r.state);
     if (S.filter === 'active' && isClosed) return false;
     if (S.filter === 'closed' && !isClosed) return false;
     if (q && !`${r.who} ${r.purpose} ${r.device} ${r.host_label} ${r.unit}`.toLowerCase().includes(q)) return false;
@@ -828,9 +833,9 @@ function renderDetail() {
     return;
   }
   const active = row.state === '使用中';
-  const closed = ['已撤销','已到期','已停止'].includes(row.state);
+  const closed = ['已撤销','已到期','已停止','待恢复'].includes(row.state);
   const badgeCls = active ? 'badge-ok' : (closed ? 'badge-muted' : 'badge-warn');
-  const cachedCode = S.codeCache[row.unit];
+  const cachedCode = active && S.codeCache[row.unit];
   const extrasTxt = (row.extra_dirs || []).length
     ? row.extra_dirs.map(e => `${e.name} (${e.mount})`).join('、')
     : '仅主工作目录';
@@ -855,16 +860,22 @@ function renderDetail() {
       <div class="muted">创建时间：${fmtTime(row.created)}${row.expires ? ' · 截止：' + fmtTime(row.expires) : ''}${row.ended ? ' · 结束：' + fmtTime(row.ended) : ''}</div>
     </div>
     <div class="row-actions">
-      ${row.has_code ? `<button class="btn btn-primary" onclick="fetchAndCopyCode('${esc(row.unit)}')">复制加密连接码 ${row.code_short ? '#' + esc(row.code_short) : ''}</button>` : ''}
+      ${active && row.has_code ? `<button class="btn btn-primary" onclick="fetchAndCopyCode('${esc(row.unit)}')">复制加密连接码 ${row.code_short ? '#' + esc(row.code_short) : ''}</button>` : ''}
       ${active ? `<button class="btn" onclick="promptExtend('${esc(row.unit)}', ${row.revision || 0})">延长 / 改限时</button>` : ''}
       ${active ? `<button class="btn" onclick="promptGpus('${esc(row.unit)}', ${row.revision || 0}, '${esc(row.target)}', '${esc(row.gpus)}')">调整显卡</button>` : ''}
       ${active && !row.backup_mode && (row.net_mode === 'easytier' || row.net_mode === 'tailscale') ? `<button class="btn" onclick="openBackupModal('${esc(row.unit)}')">${row.net_mode === 'easytier' ? '+ Tailscale 备用' : '+ EasyTier 加速'}</button>` : ''}
       ${active && (row.net_mode === 'easytier' || row.backup_mode === 'easytier') && row.et_lock_device && row.et_bound_id ? `<button class="btn" onclick="doEtUnbind('${esc(row.unit)}')">重置设备绑定</button>` : ''}
       ${active && (row.net_mode === 'easytier' || row.backup_mode === 'easytier') ? `<button class="btn" onclick="doEtToggleLock('${esc(row.unit)}', ${!row.et_lock_device})">${row.et_lock_device ? '关闭单机锁' : '开启单机锁'}</button>` : ''}
-      ${closed && !row.archived && row.has_code ? `<button class="btn btn-primary" onclick="openGrantModal('${esc(row.unit)}')">沿用连接码重新开通</button>` : ''}
+      ${active && row.has_code ? `<button class="btn" onclick="openGrantModal('${esc(row.unit)}', null, 'live')">调整配额与工作目录</button>` : ''}
+      ${closed && !row.archived && row.has_code ? `
+        <button class="btn btn-primary" onclick="directRestore('${esc(row.unit)}', false, this)">直接恢复</button>
+        <button class="btn" onclick="openGrantModal('${esc(row.unit)}')">修改并恢复</button>
+        <button class="btn" onclick="openGrantModal('${esc(row.unit)}', null, 'replace')">重开新授权</button>` : ''}
+      ${row.state === '待恢复' && !row.archived ? `<button class="btn" onclick="directRestore('${esc(row.unit)}', true, this)">重试恢复（原期限）</button><span class="muted">${esc(row.resume_error || '')}</span>` : ''}
       ${active ? `<button class="btn btn-danger" onclick="doRevoke('${esc(row.unit)}', false)">提前撤销（保留目录）</button>` : ''}
       <button class="btn btn-danger" onclick="doRevoke('${esc(row.unit)}', true)">${closed ? '删除记录并清理目录' : '撤销并删除目录'}</button>
     </div>
+    ${closed && !row.archived && row.has_code ? `<p class="muted">直接恢复将沿用原目录，${row.expires == null ? '不过期' : '从现在起生效 ' + esc(row.minutes) + ' 分钟'}。前两项沿用原码，无需重新导入。重开新授权会换码，需重新导入并绑定设备。</p>` : ''}
     ${cachedCode ? `<div class="code-box">${esc(cachedCode.token)}</div>` : ''}
     <div class="kv-grid">
       <div class="kv"><div class="kv-k">来源设备与通道${!row.archived && row.can_rename_device ? ` <button class="btn btn-sm" style="margin-left:6px;padding:1px 7px;font-size:11px" onclick="promptRenameDevice('${esc(row.unit)}')">${row.device_alias ? '改别名' : '设别名'}</button>` : ''}</div><div class="kv-v">${esc(row.device || '—')} · ${esc(row.peer || '')} (${row.net_mode === 'easytier' ? ('EasyTier' + (row.et_tunnel && row.et_tunnel.label ? ' · ' + row.et_tunnel.label : '')) : (row.net_mode === 'lan' ? '局域网直连' : 'Tailscale')})${row.backup_mode === 'tailscale' ? ` · <span class="badge badge-ok">Tailscale 备用：${esc(row.ts_backup_device || row.ts_backup_peer || '')}${row.ts_same_machine === true ? ' ✓同机' : (row.ts_same_machine === false ? ' ⚠非同机' : '')}</span>` : (row.backup_mode === 'easytier' ? ` · <span class="badge badge-ok">EasyTier 加速${row.et_tunnel && row.et_tunnel.label ? ' (' + esc(row.et_tunnel.label) + ')' : ''}${row.ts_same_machine === true ? ' ✓同机' : ''}</span>` : '')}${row.et_blocked_count ? ` · <span style="color:var(--danger)">已拦截 ${row.et_blocked_count} 次他机接入 (${esc(row.et_last_blocked || '')})</span>` : ''}</div></div>
@@ -1044,7 +1055,7 @@ document.getElementById('btnConfirmBackup').onclick = async () => {
   } catch (e) { toast(e.message, true); }
 };
 async function doRevoke(unit, del) {
-  const tip = del ? '确定要彻底删除该授权记录及其在组机上创建的工作目录吗？此操作不可恢复。' : '确定提前撤销该授权？（对方写入的工作目录文件会被保留）';
+  const tip = del ? '确定永久删除该记录、主工作目录和所有附加目录中的授权文件（包括已取消挂载的目录）吗？此操作不可恢复。' : '确定提前撤销该授权？（对方写入的工作目录文件会被保留）';
   if (!confirm(tip)) return;
   try {
     toast(del ? '正在收回并清理目录…' : '正在撤销授权…');
@@ -2081,8 +2092,29 @@ gpu-share monitor --host mygpu --watch 3           # 实时显卡监控（借用
   </div>`;
 }
 
+async function directRestore(unit, retry, btn) {
+  const row = S.state.rows.find(r => r.unit === unit);
+  if (!row || row.archived || S.restoring) return;
+  const label = btn.textContent;
+  S.restoring = unit;
+  btn.disabled = true;
+  btn.textContent = '正在恢复…';
+  try {
+    const res = await api('POST', '/api/leases/grant', {
+      target: row.target, source: unit, restore_saved: true, retry_resume: retry, wait_live: true
+    });
+    S.state = res.state;
+    S.selectedUnit = res.unit;
+    switchTab('detail');
+    toast('已恢复，用原 SSH 别名重连即可。');
+  } catch (e) { toast(e.message, true); }
+  finally { S.restoring = null; btn.disabled = false; btn.textContent = label; }
+}
+
 // ---------------- Grant Modal ----------------
-async function openGrantModal(reopenUnit = null, preferHostId = null) {
+async function openGrantModal(reopenUnit = null, preferHostId = null, action = 'reuse') {
+  const replacing = !!reopenUnit && action === 'replace';
+  const editingLive = !!reopenUnit && action === 'live';
   const configured = S.state?.hosts || [];
   if (!configured.length) {
     toast('请先在「主机管理」添加至少一台主机', true);
@@ -2095,8 +2127,22 @@ async function openGrantModal(reopenUnit = null, preferHostId = null) {
   if (!hosts.length || (target && !hosts.some(h => h.id === target))) {
     return toast('主机不可用或尚未接管，请检查「主机管理」', true);
   }
-  S.grantSource = reopenUnit;
-  document.getElementById('grantModalTitle').textContent = reopenRow ? `重新开通 · ${reopenRow.who}` : '新建 GPU 授权';
+  S.grantSource = replacing ? null : reopenUnit;
+  S.replaceSource = replacing ? reopenUnit : null;
+  S.editingLive = editingLive;
+  S.grantCreated = reopenRow?.created;
+  S.grantRevision = reopenRow?.revision;
+  document.getElementById('gWorkWrap').style.display = S.grantSource ? 'flex' : 'none';
+  if (S.grantSource) {
+    const choices = S.state.rows.filter(r => r.archived && r.target === target && r.fingerprint
+      && r.fingerprint === reopenRow.fingerprint && (!r.workspace_owner || r.workspace_owner === reopenRow.profile_id));
+    const work = document.getElementById('gWork');
+    work.innerHTML = [reopenRow, ...choices].map((r,i) =>
+      `<option value="${esc(r.unit)}">${i ? '历史' : '沿用当前目录'} · ${esc(r.workspace_root)}/${esc(r.unit)}</option>`
+    ).join('') + '<option value="new">新建独立工作目录（保留旧目录）</option>';
+    work.value = reopenRow.unit;
+  }
+  document.getElementById('grantModalTitle').textContent = reopenRow ? `${replacing ? "重开新授权" : editingLive ? "调整配额与工作目录" : "修改并恢复"} · ${reopenRow.who}` : '新建 GPU 授权';
   const wantHost = target || S.lastSavedHostId;
   if (!reopenRow) S.lastSavedHostId = null;
   const chosenHost = hosts.some(h => h.id === wantHost) ? wantHost : hosts[0].id;
@@ -2126,7 +2172,7 @@ async function openGrantModal(reopenUnit = null, preferHostId = null) {
     pillsEl.style.display = 'none';
     hSel.style.display = 'block';
   }
-  populateHostGrantOptions(reopenRow);
+  populateHostGrantOptions(replacing ? {...reopenRow, extra_dirs: []} : reopenRow);
   document.getElementById('gRole').value = reopenRow ? reopenRow.role : '外借';
   document.getElementById('gRole').dataset.suggested = '外借';
   document.getElementById('gWho').value = reopenRow ? reopenRow.who : '';
@@ -2137,13 +2183,18 @@ async function openGrantModal(reopenUnit = null, preferHostId = null) {
   document.getElementById('gLanPeer').value = '';
   document.getElementById('gMinutes').value = (reopenRow && reopenRow.minutes) ? reopenRow.minutes : 120;
   document.getElementById('gUnlimited').checked = !!(reopenRow && reopenRow.expires == null);
-  document.getElementById('gMinutes').disabled = document.getElementById('gUnlimited').checked;
-  document.getElementById('gEtLock').checked = reopenRow ? (reopenRow.et_lock_device !== false) : true;
-  document.getElementById('gEtLock').disabled = !!reopenRow;
-  document.getElementById('gNetModeField').style.display = reopenRow ? 'none' : 'flex';
+  document.getElementById('gUnlimited').disabled = editingLive;
+  document.getElementById('gMinutes').disabled = editingLive || document.getElementById('gUnlimited').checked;
+  document.getElementById('gEtLock').checked = S.grantSource ? (reopenRow.et_lock_device !== false) : true;
+  document.getElementById('gEtLock').disabled = !!S.grantSource;
+  document.getElementById('gNetModeField').style.display = S.grantSource ? 'none' : 'flex';
   document.getElementById('gReopenNote').style.display = reopenRow ? 'block' : 'none';
+  document.getElementById('gReopenNote').textContent = replacing
+    ? '开通成功后旧码永久失效。请选择新通道，目标设备需要导入新码。历史工作目录保留。'
+    : editingLive ? '保存会断开连接并停止运行中的任务，沿用原码和原截止时间。' : '沿用原连接码和设备绑定，对方用原 SSH 别名重连即可。';
+  document.getElementById('btnSubmitGrant').textContent = replacing ? '重开新授权' : editingLive ? '保存并重连' : reopenRow ? '修改并恢复' : '立即开通并生成连接码';
   openModal('grantModal');
-  if (reopenRow) {
+  if (S.grantSource) {
     S.grantNet = reopenRow.net_mode || 'tailscale';
     document.getElementById('gEtSection').style.display = 'none';
     document.getElementById('gTsSection').style.display = 'none';
@@ -2294,21 +2345,31 @@ document.getElementById('btnSubmitGrant').onclick = async () => {
     cpu: parseInt(document.getElementById('gCpu').value, 10),
     extra_dir_ids: extraIds,
     source: S.grantSource,
+    replace_source: S.replaceSource,
+    workspace_unit: S.grantSource ? document.getElementById('gWork').value : null,
+    reconfigure: S.editingLive,
+    expected_created: S.grantCreated,
+    expected_revision: S.grantRevision,
     wait_live: true,
   };
+  if (payload.reconfigure && !confirm('保存会立即断开当前连接并停止任务。请先保存进度。按原截止时间重新开通吗？')) return;
+  if (payload.replace_source && !confirm('重开新授权成功后旧码永久失效，原绑定和备用通道不再沿用。目标设备需要导入新码，确认继续？')) return;
+  const originalLabel = btn.textContent;
   btn.disabled = true; btn.textContent = '正在开通沙箱…';
   try {
     const res = await api('POST', '/api/leases/grant', payload);
     S.state = res.state;
     S.selectedUnit = res.unit;
-    if (res.code) S.codeCache[res.unit] = res.code;
+    if (payload.source || payload.replace_source) delete S.codeCache[payload.source || payload.replace_source];
+    if (res.code && !payload.source) S.codeCache[res.unit] = res.code;
     closeModal('grantModal');
     switchTab('detail');
-    if (res.code && res.code.token) {
+    if (payload.source) toast('已沿用原连接码，用原 SSH 别名重连即可。');
+    else if (res.code && res.code.token) {
       await copyText(res.code.token, '授权已开通，加密连接码已自动复制到剪贴板！');
     } else { toast('授权已开通！'); }
   } catch (e) { toast(e.message, true); }
-  finally { btn.disabled = false; btn.textContent = '立即开通并生成连接码'; }
+  finally { btn.disabled = false; btn.textContent = originalLabel; }
 };
 
 // ---------------- Navigation & Polling ----------------

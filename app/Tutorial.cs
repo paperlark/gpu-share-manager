@@ -185,7 +185,7 @@ public class TutorialDesk {
             "第 1 步 · 核心", "#E2EEFF", "#155BC5",
             "点「我要连卡」→「从剪贴板一键导入」→ 打开终端 / VS Code",
             "复制我发你的连接码（整段聊天消息即可）→ 点一键导入自动配好原生 SSH → 直接点「打开终端」「VS Code」或运行 ssh <别名> 开跑！",
-            "EasyTier / 局域网连接码免注册、免装任何组网软件；首次连上自动锁定你的电脑，以后再次开通直接复用原别名。"
+            "EasyTier / 局域网连接码免注册、免装任何组网软件；首次连上自动锁定你的电脑，以后直接恢复直接复用原别名。"
         );
         addStep(
             "可选 · Tailscale", "#E1F6F0", "#06715D",
@@ -430,7 +430,7 @@ public class OnboardingController {
                 new StepDef {
                     Badge = "借用人 · 2/2",
                     Title = "一键打开终端 / VS Code",
-                    Desc = "导入后直接在这里开终端或 VS Code；以后机主「再次开通」直接复用原别名，无需重导。",
+                    Desc = "导入后直接在这里开终端或 VS Code；以后机主「直接恢复」直接复用原别名，无需重导。",
                     NavKey = "borrower_bot",
                     TargetKey = "borrower_step2",
                     PreferSide = "top",

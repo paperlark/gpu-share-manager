@@ -523,6 +523,7 @@ def cmd_grant(args):
         "cpu": int(args.cpu),
         "extra_dir_ids": args.extra_dir if args.extra_dir else None,
         "source": args.reopen or None,
+        "replace_source": args.replace or None,
         "wait_live": True,
     }
     res = daemon_mod.daemon_request("POST", "/api/leases/grant", payload, timeout=90.0)
@@ -976,7 +977,9 @@ def build_parser() -> argparse.ArgumentParser:
     pg.add_argument("--memory", type=int, choices=(0, 8, 16, 24, 32, 64, 128), default=24)
     pg.add_argument("--cpu", type=int, choices=(0, 2, 4, 8, 12, 16, 24, 32), default=8)
     pg.add_argument("--extra-dir", action="append", default=[], help="勾选的附加目录 ID（可重复）")
-    pg.add_argument("--reopen", default="", help="从已结束记录重新开通（传入原 gpu-lease-...）")
+    reopen_group = pg.add_mutually_exclusive_group()
+    reopen_group.add_argument("--replace", default="", help="换码开通（传入已结束的授权编号，成功后旧码永久失效）")
+    reopen_group.add_argument("--reopen", default="", help="从已结束记录重新开通（传入原 gpu-lease-...）")
     pg.set_defaults(fn=cmd_grant)
 
     pet = sub.add_parser("easytier", parents=[common], help="内置 EasyTier 跨网通道与中转节点管理")

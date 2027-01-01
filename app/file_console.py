@@ -32,7 +32,7 @@ def history():
             row_target = row.get("target") or target
             if unit in rows or row_target != target:
                 raise ValueError("授权目标不一致，请重新核对记录。")
-            extra_dirs = hosts_store.resolve_row_extra_dirs(row, cfg)
+            extra_dirs = hosts_store.workspace_extra_dirs(row, cfg)
             rows[unit] = dict(
                 unit=unit, target=target, who=row["who"], purpose=row["purpose"],
                 state=row["state"], start=row["created"], extra_dirs=extra_dirs,

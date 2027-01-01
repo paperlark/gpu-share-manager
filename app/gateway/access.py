@@ -93,8 +93,8 @@ def ed25519(line):
 
 @contextmanager
 def lease(key, seconds, demo, gpus="0", memory=24, cpu=8, share=False, *, managed=False,
-          profile=None, profile_id=None, target, extra_dir_ids=None):
-    cfg = target_config(target)
+          profile=None, profile_id=None, target, extra_dir_ids=None, workspace_unit=None, workspace_origin=None):
+    cfg = hosts_store.workspace_config(target_config(target), workspace_origin)
     if type(memory) is not int or memory not in (0, 8, 16, 24, 32, 64, 128):
         raise ValueError("Invalid memory quota")
     if type(cpu) is not int or cpu not in (0, 2, 4, 8, 12, 16, 24, 32) or type(share) is not bool:
@@ -122,10 +122,14 @@ def lease(key, seconds, demo, gpus="0", memory=24, cpu=8, share=False, *, manage
             if es not in selected_ids:
                 selected_ids.append(es)
     import secrets
-    unit = "gpu-lease-" + secrets.token_hex(8)
+    if workspace_unit and (demo or not managed or not profile or not re.fullmatch(r"gpu-lease-[0-9a-f]{16}", workspace_unit)):
+        raise ValueError("无法使用指定的历史工作目录。")
+    unit = workspace_unit or "gpu-lease-" + secrets.token_hex(8)
     req = dict(target=target, host_cfg=cfg, unit=unit, key=ed25519(key), seconds=seconds, demo=demo, gpus=gpus,
                memory=memory, cpu=cpu, extra_dir_ids=[] if demo else selected_ids,
                session=base64.b64encode((HERE / "restricted_session.py").read_bytes()).decode())
+    if workspace_unit:
+        req["reuse_workspace"] = True
     if managed:
         req["timer"] = base64.b64encode((HERE / "lease_timer.py").read_bytes()).decode()
     if profile is not None:
