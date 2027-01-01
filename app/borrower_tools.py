@@ -444,7 +444,7 @@ def test_client_link(alias: str) -> dict:
     space_lines = []
     if r_sp.returncode == 0:
         for ln in r_sp.stdout.decode(errors="replace").splitlines()[1:]:
-            parts = ln.split()
+            parts = ln.split(None, 5)
             if len(parts) >= 6:
                 try:
                     avail_gb = int(parts[3]) / (1024 ** 3)

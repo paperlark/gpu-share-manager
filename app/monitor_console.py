@@ -86,14 +86,17 @@ def num(v):
         return 0.0
 
 def run_live(metrics_only=False):
-    gout = run([
+    result = run([
         "nvidia-smi",
         "--query-gpu=index,uuid,name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit",
         "--format=csv,noheader,nounits"
-    ], timeout=10).stdout
+    ], timeout=10)
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip()
+        raise RuntimeError(f"nvidia-smi 查询失败（退出码 {result.returncode}）：{detail}")
     gpus = []
     uuid_map = {}
-    for line in gout.splitlines():
+    for line in result.stdout.splitlines():
         parts = [c.strip() for c in line.split(",")]
         if len(parts) < 8:
             continue
@@ -214,7 +217,8 @@ def _num(v) -> float:
 
 
 def _history_path(source_kind: str, target: str) -> Path:
-    safe = SAFE_KEY_RE.sub("_", f"{source_kind}_{target}").strip("_") or "default"
+    # 主机 ID 和 SSH 别名允许以下划线结尾，lab 与 lab_ 必须分开存储。
+    safe = SAFE_KEY_RE.sub("_", f"{source_kind}_{target}")
     mon_dir = hosts_store.data_dir() / "monitor"
     mon_dir.mkdir(parents=True, exist_ok=True)
     return mon_dir / f"{safe}.jsonl"
@@ -537,8 +541,9 @@ def _read_link(alias: str, metrics_only: bool) -> dict:
         "temperature.gpu,power.draw,power.limit --format=csv,noheader,nounits"
     )
     if not metrics_only:
+        # 显卡查询失败时立即返回，避免后面的进程或空间查询覆盖退出码。
         remote_cmd += (
-            "; echo '___PROCS___'; "
+            " || exit $?; echo '___PROCS___'; "
             "nvidia-smi --query-compute-apps=gpu_uuid,pid,process_name,used_memory "
             "--format=csv,noheader,nounits 2>/dev/null || true; "
             "echo '___PTIMES___'; "
@@ -564,6 +569,8 @@ def _read_link(alias: str, metrics_only: bool) -> dict:
     )
     if res.returncode != 0:
         err = (res.stderr or res.stdout).decode(errors="replace").strip()
+        if res.returncode != 255:
+            raise ValueError(f"{alias} 显卡查询失败（退出码 {res.returncode}）：{err[:180]}")
         raise ValueError(f"无法连接到 {alias}（请确认网络连通且机主授权正在生效）：{err[:180]}")
 
     text = res.stdout.decode(errors="replace")
@@ -624,7 +631,7 @@ def _read_link(alias: str, metrics_only: bool) -> dict:
 
     spaces = []
     for line in part_space.strip().splitlines()[1:]:
-        parts = line.split()
+        parts = line.split(None, 5)
         if len(parts) >= 6:
             try:
                 total_b = int(parts[1])

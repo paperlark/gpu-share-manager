@@ -2,9 +2,11 @@ from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
+import shutil
 import subprocess
 import threading
 import time
+import unittest
 from unittest.mock import patch
 
 from support import LocalCase
@@ -22,6 +24,50 @@ def reading(target, timestamp=None):
 
 
 class MonitorTests(LocalCase):
+    def test_trailing_underscore_keeps_separate_monitor_history(self):
+        now = time.time()
+        for kind in ("host", "link"):
+            with self.subTest(kind=kind):
+                mon._append_and_load_history(kind, "lab", now - 30, [GPU])
+                mon._append_and_load_history(kind, "lab_", now, [dict(GPU, util=90)])
+                for target, expected in (("lab", GPU["util"]), ("lab_", 90)):
+                    rows = mon._load_history_only(kind, target)
+                    self.assertEqual([r["gpus"][0]["u"] for r in rows], [expected])
+
+    def test_space_queries_keep_the_full_mount_path(self):
+        gpu = b"3, GPU-3, A100, 57, 1024, 4096, 42, 90, 300\n"
+        space = ("Filesystem 1-blocks Used Available Capacity Mounted on\n"
+                 "/dev/sda 4294967296 1073741824 3221225472 25% /data/实验  A 组\n").encode()
+        live = gpu + b"___PROCS___\n___PTIMES___\n___SPACE___\n" + space
+        replies = [subprocess.CompletedProcess([], 0, data, b"") for data in (gpu, space, live)]
+        with patch.object(borrower_tools, "list_imported_links", return_value=[{"alias": "card"}]), \
+                patch.object(subprocess, "run", side_effect=replies):
+            status = borrower_tools.test_client_link("card")
+            sample = mon._read_link("card", metrics_only=False)
+        self.assertEqual(status["spaces"], ["/data/实验  A 组：可用 3.0 GiB / 总计 4.0 GiB"])
+        self.assertEqual(sample["spaces"][0]["mount"], "/data/实验  A 组")
+
+    def test_failed_host_gpu_query_reports_driver_error(self):
+        remote = {}
+        with patch.dict(mon.sys.modules, pwd=object()):
+            exec(mon.REMOTE_HOST_LIVE, remote)
+        failure = subprocess.CompletedProcess([], 9, "", "driver unavailable")
+        with patch.object(subprocess, "run", return_value=failure), \
+                self.assertRaisesRegex(RuntimeError, "driver unavailable"):
+            remote["run_live"](metrics_only=True)
+
+    @unittest.skipUnless(shutil.which("sh"), "需要 POSIX shell")
+    def test_failed_link_gpu_query_is_not_hidden_by_later_commands(self):
+        # 用空 PATH 模拟远端缺少 nvidia-smi，避免调用本机显卡或 SSH。
+        run = subprocess.run
+        def fake_ssh(cmd, **kwargs):
+            return run(["sh", "-c", "PATH=/nonexistent; " + cmd[-1]], capture_output=True, timeout=5)
+
+        with patch.object(borrower_tools, "list_imported_links", return_value=[{"alias": "card"}]), \
+                patch.object(subprocess, "run", side_effect=fake_ssh), \
+                self.assertRaisesRegex(ValueError, "nvidia-smi"):
+            mon._read_link("card", metrics_only=False)
+
     def test_time_gap_resets_rolling_mean_without_inventing_points(self):
         now = time.time()
         def sample(age, u, cards=(0,)):
