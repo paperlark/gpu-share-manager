@@ -143,11 +143,10 @@ def cmd_manifest(root_dir: str, setup_exe: str, linux_tar: str, version: str, re
     lin_sha = hashlib.sha256(linux_path.read_bytes()).hexdigest().lower()
     now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     notes = "\n".join([
-        "- 显卡监控全新重构：算力利用率与显存占用分卡独立绘图，支持双图联动悬停、多卡自动精简防杂乱、跨天日期刻度与更清晰的缺采提示，显存进程列表新增启动时间与已运行时长，切监控页保留左侧导航栏。",
-        "- 左侧边栏大幅精简：授权记录压缩为清爽 2 行卡片防截断，低频项统一收进左下角独立「设置」中心（主题色、深色模式、开机自启、自动恢复、Tailscale 分享、版本更新与 GitHub）。",
-        "- 新增开机自启与可选自动恢复：Windows 支持开机静默启动到托盘持续监控（卸载自动清理），Linux 支持切换 systemd --user 自启；可选开启「启动时自动恢复未关闭的授权」，仅恢复因关机/重启/异常退出中断且未过期的授权（原连接码直接复用，手动撤销或彻底退出绝不恢复）。",
-        "- 连接与易用性优化：修复 EasyTier 与 VS Code Remote-SSH 连通、运行中动态加卡立即刷新、新增自定义主机别名与远端目录自动补全、编辑页右上角快捷返回，并精简上手教程与文档。",
-        "- 更新与下载加速：Windows 桌面端支持无向导原地直更；新增跨平台 `gpu-share update --apply` 一键原地升级，支持直连 GitHub 4 线程加速与受 SHA256 校验保护的镜像保底。",
+        "- 左侧边栏新增「已导入连接」直达视图：Windows 桌面端与网页端左侧边栏同步展示已导入的 GPU 连接与通道状态（已就绪 / 已连通 / P2P 已连），无授权记录时自动置顶展开、兼有授权时分栏并存；同步优化顶部、状态栏与托盘提示，支持搜索、单击跳转高亮、双击直连终端及右键快捷操作。",
+        "- 稳定性与边界修复（PR #3–#5）：补强更新镜像校验与授权/主机边界检查，修复多主机配额、重新开通、设备别名与单引号编辑等交互问题，改进监控历史采样与缺采读数一致性。",
+        "- 启动与渲染性能优化（PR #6）：CLI 按需加载与回环 IPC 隔离、共享主机与授权状态快照、启用条件请求（ETag/304）与桌面端/网页端局部增量刷新、紧凑 JSON 原子写入，大幅降低启动与长列表开销。",
+        "- 保留 v1.1.0 全部核心能力：分卡显卡监控、精简侧边栏与设置中心、开机自启与可选自动恢复、内置 EasyTier 免装跨网及原地直更（保留 data/）。",
     ])
     win_url = f"https://github.com/{repo}/releases/download/v{version}/{setup_path.name}"
     lin_url = f"https://github.com/{repo}/releases/download/v{version}/{linux_path.name}"

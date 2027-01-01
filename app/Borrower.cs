@@ -19,6 +19,11 @@ public class BorrowerDesk {
     int seq;
     bool loadedOnce, hasVscode, hasCursor, hasWt, suppressAutoPeek;
     string verifiedToken = "";
+    string focusedAlias = "";
+    List<D> lastLinks = new List<D>();
+    Dictionary<string, Border> linkCards = new Dictionary<string, Border>(StringComparer.OrdinalIgnoreCase);
+
+    public string EditorLabel { get { return hasVscode ? "VS Code" : (hasCursor ? "Cursor" : ""); } }
 
     T E<T>(string n) where T : class { return (T)View.FindName(n); }
     Button B(string n) { return E<Button>(n); }
@@ -279,6 +284,48 @@ public class BorrowerDesk {
         }
     }
 
+    public void OpenTerminal(string alias) {
+        if (!string.IsNullOrWhiteSpace(alias)) LaunchTerminal(alias);
+    }
+
+    public void OpenEditor(string alias) {
+        if (string.IsNullOrWhiteSpace(alias)) return;
+        if (hasVscode) LaunchEditor("code.cmd", alias);
+        else if (hasCursor) LaunchEditor("cursor.cmd", alias);
+    }
+
+    public void TestLink(string alias) {
+        if (string.IsNullOrWhiteSpace(alias)) return;
+        E<FrameworkElement>("BTestBox").Visibility = Visibility.Visible;
+        T("BTestTitle").Text = alias + " · 正在探测显卡与空间…";
+        T("BTestTitle").Foreground = Appearance.Paint("Link");
+        T("BTestOutput").Text = "正在连接 ssh " + alias + " …";
+        send(new { op = "borrower_test_link", seq = ++seq, alias = alias });
+    }
+
+    public void FocusLink(string alias) {
+        focusedAlias = alias ?? "";
+        ApplyFocusHighlight(true);
+    }
+
+    public void RefreshTheme() {
+        if (lastLinks != null && lastLinks.Count > 0) {
+            RenderLinks(lastLinks);
+        }
+    }
+
+    void ApplyFocusHighlight(bool scrollIntoView) {
+        foreach (var kv in linkCards) {
+            bool active = !string.IsNullOrEmpty(focusedAlias) && string.Equals(kv.Key, focusedAlias, StringComparison.OrdinalIgnoreCase);
+            kv.Value.Background = Appearance.Paint(active ? "Selected" : "Inset");
+            kv.Value.BorderBrush = Appearance.Paint(active ? "SelectedEdge" : "Edge");
+            kv.Value.BorderThickness = new Thickness(active ? 1.5 : 1);
+            if (active && scrollIntoView) {
+                kv.Value.BringIntoView();
+            }
+        }
+    }
+
     void LaunchTerminal(string alias) {
         if (hasWt) {
             Process.Start(new ProcessStartInfo("wt.exe", "ssh " + alias) { UseShellExecute = true });
@@ -292,15 +339,17 @@ public class BorrowerDesk {
     }
 
     void RenderLinks(List<D> links) {
+        lastLinks = links ?? new List<D>();
+        linkCards.Clear();
         var panel = E<StackPanel>("BLinksList");
         panel.Children.Clear();
-        T("BLinksCount").Text = links.Count + " 个已导入连接";
-        E<FrameworkElement>("BNoLinks").Visibility = links.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        T("BLinksCount").Text = lastLinks.Count + " 个已导入连接";
+        E<FrameworkElement>("BNoLinks").Visibility = lastLinks.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         var stdBtn = (Style)w.FindResource(typeof(Button));
         var priBtn = (Style)w.FindResource("primary");
         var flatBtn = (Style)w.FindResource("flat");
 
-        foreach (var item in links) {
+        foreach (var item in lastLinks) {
             string alias = S(item, "alias");
             string host = S(item, "hostname"), port = S(item, "port"), user = S(item, "user");
             string nm = S(item, "net_mode", "tailscale");
@@ -340,13 +389,7 @@ public class BorrowerDesk {
             }
 
             var btnTest = new Button { Content = "查卡 & 空间", Style = stdBtn, Height = 30, Padding = new Thickness(10, 0, 10, 0), Margin = new Thickness(0, 0, 6, 0) };
-            btnTest.Click += (s, e) => {
-                E<FrameworkElement>("BTestBox").Visibility = Visibility.Visible;
-                T("BTestTitle").Text = alias + " · 正在探测显卡与空间…";
-                T("BTestTitle").Foreground = Appearance.Paint("Link");
-                T("BTestOutput").Text = "正在连接 ssh " + alias + " …";
-                send(new { op = "borrower_test_link", seq = ++seq, alias = alias });
-            };
+            btnTest.Click += (s, e) => TestLink(alias);
             actions.Children.Add(btnTest);
 
             var btnCopy = new Button { Content = "复制命令", Style = flatBtn, Height = 30, Foreground = Appearance.Paint("Link"), Padding = new Thickness(8, 0, 8, 0) };
@@ -388,7 +431,9 @@ public class BorrowerDesk {
             info.Children.Add(new TextBlock { Text = sub, Foreground = Appearance.Paint("Muted"), FontSize = 12, Margin = new Thickness(0, 4, 0, 0) });
             dock.Children.Add(info);
             card.Child = dock;
+            linkCards[alias] = card;
             panel.Children.Add(card);
         }
+        ApplyFocusHighlight(false);
     }
 }

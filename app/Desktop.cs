@@ -117,6 +117,75 @@ public class Row {
     }
 }
 
+public class ImportedLinkRow {
+    public string Alias { get; set; }
+    public string Hostname { get; set; }
+    public string Port { get; set; }
+    public string User { get; set; }
+    public string NetMode { get; set; }
+    public string CodeShort { get; set; }
+    public bool EtRunning { get; set; }
+    public string EtMode { get; set; }
+    public string EtLabel { get; set; }
+    public bool EtLock { get; set; }
+    public bool HasTsFallback { get; set; }
+    public bool TailscaleOk { get; set; }
+    public string Badge { get; set; }
+    public string SidebarSub { get; set; }
+    public string SidebarTip { get; set; }
+    string toneKey, tintKey, searchText;
+    public Brush Tone { get { return Appearance.Paint(toneKey); } }
+    public Brush Tint { get { return Appearance.Paint(tintKey); } }
+    public bool Matches(string query) {
+        if (query.Length == 0) return true;
+        if (searchText == null) searchText = Alias + " " + User + " " + Hostname + " " + Port + " " + NetMode + " " + CodeShort + " " + EtLabel + " " + Badge;
+        return searchText.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+    static string S(D r, string k, string def = "") { return r != null && r.ContainsKey(k) && r[k] != null ? Convert.ToString(r[k]) : def; }
+    public ImportedLinkRow(D d, bool tsOk) {
+        Alias = S(d, "alias");
+        Hostname = S(d, "hostname");
+        Port = S(d, "port", "22");
+        User = S(d, "user");
+        NetMode = S(d, "net_mode", "tailscale");
+        CodeShort = S(d, "code_short");
+        EtLock = !d.ContainsKey("et_lock") || Convert.ToBoolean(d["et_lock"]);
+        HasTsFallback = d.ContainsKey("has_ts_fallback") && Convert.ToBoolean(d["has_ts_fallback"]);
+        TailscaleOk = tsOk;
+        D etSt = (NetMode == "easytier" && d.ContainsKey("et_status") && d["et_status"] is D) ? (D)d["et_status"] : null;
+        EtRunning = etSt != null && etSt.ContainsKey("running") && Convert.ToBoolean(etSt["running"]);
+        EtMode = etSt != null ? S(etSt, "mode") : "";
+        EtLabel = etSt != null ? S(etSt, "label") : "";
+        string target = (string.IsNullOrEmpty(User) ? "" : (User + "@")) + Hostname + ":" + Port;
+        if (NetMode == "easytier") {
+            if (EtRunning) {
+                Badge = EtMode == "p2p" ? "P2P 已连" : "已连通";
+                toneKey = "Good"; tintKey = "GoodBg";
+                SidebarSub = string.IsNullOrEmpty(EtLabel) ? ("EasyTier · " + target) : (EtLabel + " · " + target);
+            } else {
+                Badge = "已就绪";
+                toneKey = "Link"; tintKey = "Tint";
+                SidebarSub = "EasyTier · " + target;
+            }
+        } else if (NetMode == "lan") {
+            Badge = "局域网";
+            toneKey = "Link"; tintKey = "Soft";
+            SidebarSub = target;
+        } else {
+            Badge = "Tailscale";
+            toneKey = tsOk ? "Good" : "Link";
+            tintKey = tsOk ? "GoodBg" : "Tint";
+            SidebarSub = target;
+        }
+        string modeDesc = NetMode == "easytier"
+            ? (HasTsFallback ? "EasyTier+TS备用" : ("EasyTier·" + (EtLock ? "锁单机" : "不限机")))
+            : (NetMode == "lan" ? "局域网直连" : "Tailscale");
+        if (!string.IsNullOrEmpty(CodeShort)) modeDesc += " · #" + CodeShort;
+        string stLine = NetMode == "easytier" ? ("\n状态：" + (string.IsNullOrEmpty(EtLabel) ? "待连接（SSH 自动拉起）" : EtLabel)) : "";
+        SidebarTip = "ssh " + Alias + "\n" + target + " · " + modeDesc + stLine + "\n单击跳转「我要连卡」，双击直接打开终端，右键更多操作";
+    }
+}
+
 public class Desk {
     static string root=AppPaths.AppDir;
     static readonly DateTime Epoch=new DateTime(1970,1,1,0,0,0,DateTimeKind.Utc);
@@ -132,8 +201,10 @@ public class Desk {
     DispatcherTimer spotlightTimer;
     int spotlightTicks;
     string adjusting="", gpuAdjusting="", backingUp="";
-    bool filtering,changing,rebuildingTargets,updateForced,updateDownloading,autoUpdateTriggered,tourShowingDemo;
-    bool autoResumeEnabled,sessionEnding,quitSent;
+    bool filtering,filteringLinks,changing,rebuildingTargets,updateForced,updateDownloading,autoUpdateTriggered,tourShowingDemo;
+    bool autoResumeEnabled,sessionEnding,quitSent,borrowerTailscaleOk,borrowerBootLoaded;
+    string selectedImportedAlias="";
+    List<ImportedLinkRow> importedLinks=new List<ImportedLinkRow>();
     string updateStatusText="v"+AppPaths.AppVersion+" · 检查更新";
     Action refreshSettingsDialog;
     D latestUpdate;
@@ -272,9 +343,12 @@ public class Desk {
         Appearance.Set(w,hue,dark);
         filtering=true;
         try{E<ListBox>("Records").Items.Refresh();}finally{filtering=false;}
+        filteringLinks=true;
+        try{E<ListBox>("ImportedLinks").Items.Refresh();}finally{filteringLinks=false;}
         if(editing)Enable();else Details();
         if(monitor!=null)monitor.RefreshTheme();
         if(hostsDesk!=null)hostsDesk.SetHosts(hosts,AppPaths.DataDir);
+        if(borrowerDesk!=null)borrowerDesk.RefreshTheme();
         if(onboarding!=null)onboarding.RefreshTheme();
         UpdateVersionBadge();
         if(refreshSettingsDialog!=null)refreshSettingsDialog();
@@ -667,7 +741,71 @@ public class Desk {
         On("CopyID",()=>Copy(selected.Id,"已复制授权编号。"));
         On("Revoke",()=>Remove(false));
         On("Remove",()=>Remove(true));
-        E<ListBox>("Records").SelectionChanged+=(s,e)=>{if(!editing&&!filtering){selected=E<ListBox>("Records").SelectedItem as Row;Details();}};
+        On("GoBorrowerSidebarBtn",()=>{if(!editing){E<RadioButton>("BorrowerTab").IsChecked=true;Page();}});
+        E<ListBox>("Records").SelectionChanged+=(s,e)=>{
+            if(!editing&&!filtering){
+                selected=E<ListBox>("Records").SelectedItem as Row;
+                if(selected!=null){
+                    filteringLinks=true;
+                    try{E<ListBox>("ImportedLinks").SelectedItem=null;}finally{filteringLinks=false;}
+                    if(Radio("BorrowerTab")){E<RadioButton>("AuthTab").IsChecked=true;Page();}
+                }
+                Details();
+            }
+        };
+        var linkList=E<ListBox>("ImportedLinks");
+        linkList.SelectionChanged+=(s,e)=>{
+            if(!editing&&!filteringLinks){
+                var item=linkList.SelectedItem as ImportedLinkRow;
+                if(item!=null)OpenImportedLink(item);
+            }
+        };
+        linkList.PreviewMouseLeftButtonUp+=(s,e)=>{
+            if(editing)return;
+            var lbi=FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+            if(lbi!=null&&lbi.DataContext is ImportedLinkRow){
+                OpenImportedLink((ImportedLinkRow)lbi.DataContext);
+            }
+        };
+        linkList.MouseDoubleClick+=(s,e)=>{
+            if(editing||borrowerDesk==null)return;
+            var lbi=FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+            if(lbi!=null&&lbi.DataContext is ImportedLinkRow){
+                var item=(ImportedLinkRow)lbi.DataContext;
+                OpenImportedLink(item);
+                borrowerDesk.OpenTerminal(item.Alias);
+            }
+        };
+        linkList.ContextMenu=new ContextMenu();
+        linkList.ContextMenuOpening+=(s,e)=>{
+            var lbi=FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+            if(lbi==null||!(lbi.DataContext is ImportedLinkRow)){e.Handled=true;return;}
+            var item=(ImportedLinkRow)lbi.DataContext;
+            var cm=linkList.ContextMenu;
+            cm.Items.Clear();
+            var miTerm=new MenuItem{Header="打开终端 (ssh "+item.Alias+")"};
+            miTerm.Click+=(s2,e2)=>{if(borrowerDesk!=null)borrowerDesk.OpenTerminal(item.Alias);};
+            cm.Items.Add(miTerm);
+            string edLbl=borrowerDesk==null?"":borrowerDesk.EditorLabel;
+            if(!string.IsNullOrEmpty(edLbl)){
+                var miEd=new MenuItem{Header="用 "+edLbl+" 打开"};
+                miEd.Click+=(s2,e2)=>{if(borrowerDesk!=null)borrowerDesk.OpenEditor(item.Alias);};
+                cm.Items.Add(miEd);
+            }
+            var miTest=new MenuItem{Header="查卡 & 空间"};
+            miTest.Click+=(s2,e2)=>{OpenImportedLink(item);if(borrowerDesk!=null)borrowerDesk.TestLink(item.Alias);};
+            cm.Items.Add(miTest);
+            var miMon=new MenuItem{Header="在显卡监控中查看"};
+            miMon.Click+=(s2,e2)=>{
+                if(editing)return;
+                if(monitor!=null&&monitor.SelectLink(item.Alias)){E<RadioButton>("MonitorTab").IsChecked=true;Page();}
+                else{OpenImportedLink(item);}
+            };
+            cm.Items.Add(miMon);
+            var miCopy=new MenuItem{Header="复制 ssh 命令"};
+            miCopy.Click+=(s2,e2)=>SafeClipboard.CopyText(w,"ssh "+item.Alias,Status,"已复制命令：ssh "+item.Alias,"SSH 连接命令");
+            cm.Items.Add(miCopy);
+        };
         Box("Query").TextChanged+=(s,e)=>Filter();
         foreach(string id in new[]{"All","Active","Past"})E<RadioButton>(id).Checked+=(s,e)=>Filter();
         Box("Minutes").TextChanged+=(s,e)=>Enable();
@@ -1173,15 +1311,19 @@ public class Desk {
             busyHosts.Count>0?(string.Join("、",busyHosts)+" 正由其他管理器负责，释放后将自动接管。"):"";
         Txt("TargetHint").Text=note;Show("TargetHint",note!="");
 
-        Txt("HostSummary").Text=hosts.Count==0?"尚未配置主机 · 点主机管理导入":
-            string.Join("  /  ",hosts.Take(3).Select(h=>h.ShortSummary))+(hosts.Count>3?" …":"");
-        Txt("HostSummary").ToolTip=string.Join("\n",hosts.Select(h=>h.Label+" · "+h.CardLine));
+        Txt("HostSummary").Text=hosts.Count==0
+            ?(importedLinks.Count>0?("已导入 "+importedLinks.Count+" 个 GPU 连接"):"尚未配置主机 · 点主机管理导入")
+            :string.Join("  /  ",hosts.Take(3).Select(h=>h.ShortSummary))+(hosts.Count>3?" …":"");
+        var tipLines=hosts.Select(h=>h.Label+" · "+h.CardLine).ToList();
+        if(importedLinks.Count>0)tipLines.Add("已导入连接："+string.Join("、",importedLinks.Select(l=>l.Alias)));
+        Txt("HostSummary").ToolTip=tipLines.Count>0?string.Join("\n",tipLines):null;
 
         var availPorts=hosts.Where(h=>available.Contains(h.Id)).Select(h=>h.Port.ToString()).ToList();
-        Txt("Endpoint").Text=hosts.Count==0?"未配置主机 · 请打开「主机管理」":
-            availPorts.Count==0?"等待释放主机锁":
-            "EasyTier / Tailscale   ·   TCP "+string.Join(" / ",availPorts);
-        Txt("Endpoint").ToolTip=note;
+        Txt("Endpoint").Text=hosts.Count==0
+            ?(importedLinks.Count>0?("已导入 "+importedLinks.Count+" 个 GPU 连接"):"未配置主机 · 请打开「主机管理」")
+            :availPorts.Count==0?"等待释放主机锁"
+            :"EasyTier / Tailscale   ·   TCP "+string.Join(" / ",availPorts);
+        Txt("Endpoint").ToolTip=hosts.Count==0&&importedLinks.Count>0?"已导入 "+importedLinks.Count+" 个 GPU 连接，可在左侧点击或前往「我要连卡」直接使用。":note;
         bool showOnboarding=hosts.Count==0&&rows.Count==0;
         Show("GoHosts",showOnboarding);
         Show("GoBorrower",showOnboarding);
@@ -1491,6 +1633,67 @@ public class Desk {
         Send(new {op=del?"delete":"revoke",unit=r.Id});
         Status(del?(r.Closed?"正在清理组机目录并删除记录…":"正在撤销授权并清理组机目录…"):"正在核实授权状态…");
     }
+    static T FindVisualParent<T>(DependencyObject child) where T : DependencyObject {
+        DependencyObject cur=child;
+        while(cur!=null){
+            if(cur is T)return (T)cur;
+            cur=VisualTreeHelper.GetParent(cur);
+        }
+        return null;
+    }
+
+    void OpenImportedLink(ImportedLinkRow item){
+        if(item==null||editing)return;
+        selectedImportedAlias=item.Alias;
+        filteringLinks=true;
+        try{E<ListBox>("ImportedLinks").SelectedItem=item;}finally{filteringLinks=false;}
+        if(!Radio("BorrowerTab")){E<RadioButton>("BorrowerTab").IsChecked=true;Page();}
+        if(borrowerDesk!=null)borrowerDesk.FocusLink(item.Alias);
+    }
+
+    void SyncBorrowerLinks(D m,bool updateTs=false,string focusAlias=null){
+        if(updateTs&&m.ContainsKey("tailscale_ok"))borrowerTailscaleOk=Convert.ToBoolean(m["tailscale_ok"]);
+        if(!m.ContainsKey("links")||!(m["links"] is object[]))return;
+        var raw=((object[])m["links"]).OfType<D>().ToList();
+        importedLinks=raw.Select(d=>new ImportedLinkRow(d,borrowerTailscaleOk)).ToList();
+        if(!string.IsNullOrEmpty(focusAlias))selectedImportedAlias=focusAlias;
+        else if(!string.IsNullOrEmpty(selectedImportedAlias)&&!importedLinks.Any(x=>x.Alias==selectedImportedAlias))selectedImportedAlias="";
+        if(monitor!=null)monitor.SetBorrowerLinks(raw);
+        Availability();
+        Filter();
+        UpdateTrayAndIdleStatus(false);
+    }
+
+    void FilterImportedLinks(string query){
+        bool hasLinks=importedLinks.Count>0;
+        bool linksOnly=rows.Count==0&&hasLinks;
+        Show("LeaseHeaderPanel",!linksOnly);
+        Show("Records",!linksOnly);
+        if(linksOnly)Show("NoRecords",false);
+        var leaseRow=E<RowDefinition>("LeaseAreaRow");
+        var linkRow=E<RowDefinition>("LinkAreaRow");
+        if(leaseRow!=null)leaseRow.Height=linksOnly?GridLength.Auto:new GridLength(1,GridUnitType.Star);
+        if(linkRow!=null)linkRow.Height=linksOnly?new GridLength(1,GridUnitType.Star):GridLength.Auto;
+        Show("ImportedLinksSection",hasLinks);
+        Show("ImportedLinksDivider",hasLinks&&!linksOnly);
+        var list=E<ListBox>("ImportedLinks");
+        list.MaxHeight=linksOnly?double.PositiveInfinity:200;
+        if(!hasLinks){
+            filteringLinks=true;
+            try{list.ItemsSource=null;list.SelectedItem=null;}finally{filteringLinks=false;}
+            Show("NoImportedLinks",false);
+            return;
+        }
+        var view=importedLinks.Where(l=>l.Matches(query)).ToList();
+        filteringLinks=true;
+        try{
+            list.ItemsSource=view;
+            list.SelectedItem=string.IsNullOrEmpty(selectedImportedAlias)?null:view.FirstOrDefault(l=>l.Alias==selectedImportedAlias);
+        }finally{filteringLinks=false;}
+        Txt("ImportedLinksCounter").Text="已导入连接     "+view.Count;
+        Show("NoImportedLinks",view.Count==0);
+    }
+
     void Filter(string focus=null){
         string query=Box("Query").Text.Trim();
         Show("SearchHint",query=="");
@@ -1505,6 +1708,7 @@ public class Desk {
         Txt("Counter").Text="授权记录     "+view.Count;
         Show("NoRecords",view.Count==0);
         Txt("NoRecords").Text=rows.Count==0?"暂无授权记录":rows.All(r=>r.Archived)&&all?"过往目录可在“历史”中查看":"没有匹配的记录";
+        FilterImportedLinks(query);
         Btn("Create").IsEnabled=!busy&&!exiting&&available.Count>0&&!updateForced;
         if(!editing){selected=list.SelectedItem as Row;Details();}
     }
@@ -1518,7 +1722,7 @@ public class Desk {
         Show("Details",r!=null); Show("Empty",r==null);
         Txt("Heading").Text=r==null?"访问管理":"授权详情";
         if(r==null){
-            Txt("Intro").Text=hosts.Count==0?"双端合一 · 机主分享或借用连卡":rows.Count==0?"创建你的第一条授权":rows.All(x=>x.Archived)?"暂无可用授权":"没有匹配的授权";
+            Txt("Intro").Text=hosts.Count==0?(importedLinks.Count>0?("已导入 "+importedLinks.Count+" 个 GPU 连接"):"双端合一 · 机主分享或借用连卡"):rows.Count==0?"创建你的第一条授权":rows.All(x=>x.Archived)?"暂无可用授权":"没有匹配的授权";
             bool showOnboarding=hosts.Count==0&&rows.Count==0;
             Show("GoHosts",showOnboarding);
             Show("GoBorrower",showOnboarding);
@@ -1669,19 +1873,26 @@ public class Desk {
          case "lease_renamed": Status("已更新授权使用人 / 备注。"); break;
          case "borrower_status":
             if(borrowerDesk!=null)borrowerDesk.OnStatus(m);
-            if(monitor!=null&&m.ContainsKey("links")&&m["links"] is object[])monitor.SetBorrowerLinks(((object[])m["links"]).OfType<D>().ToList());
+            SyncBorrowerLinks(m,true);
             break;
          case "borrower_code_info": if(borrowerDesk!=null)borrowerDesk.OnCodeInfo(m); break;
          case "borrower_imported":
             if(borrowerDesk!=null)borrowerDesk.OnImported(m);
-            if(monitor!=null&&m.ContainsKey("links")&&m["links"] is object[])monitor.SetBorrowerLinks(((object[])m["links"]).OfType<D>().ToList());
+            SyncBorrowerLinks(m,false,DictStr(m,"alias"));
+            if(borrowerDesk!=null&&!string.IsNullOrEmpty(DictStr(m,"alias")))borrowerDesk.FocusLink(DictStr(m,"alias"));
             break;
          case "borrower_removed":
             if(borrowerDesk!=null)borrowerDesk.OnRemoved(m);
-            if(monitor!=null&&m.ContainsKey("links")&&m["links"] is object[])monitor.SetBorrowerLinks(((object[])m["links"]).OfType<D>().ToList());
+            SyncBorrowerLinks(m,false);
             break;
-         case "borrower_test": if(borrowerDesk!=null)borrowerDesk.OnTestResult(m); break;
-         case "borrower_tunnel_stopped": if(borrowerDesk!=null)borrowerDesk.OnTunnelStopped(m); break;
+         case "borrower_test":
+            if(borrowerDesk!=null)borrowerDesk.OnTestResult(m);
+            SyncBorrowerLinks(m,false);
+            break;
+         case "borrower_tunnel_stopped":
+            if(borrowerDesk!=null)borrowerDesk.OnTunnelStopped(m);
+            SyncBorrowerLinks(m,false);
+            break;
          case "code_ready": OnCodeReady(m); break;
          case "update_status":
             bool manual=m.ContainsKey("manual")&&Convert.ToBoolean(m["manual"]);
@@ -1844,25 +2055,18 @@ public class Desk {
             }
             rows=((object[])m["rows"]).Select(x=>new Row((D)x)).ToList();
             int liveCount=rows.Count(r=>r.Live);
-            bool lost=rows.Any(r=>r.Live&&r.Raw.ContainsKey("keep_error")&&object.Equals(r.Raw["keep_error"],true));
-            if(tray!=null){
-                tray.Status(rows.Any(r=>r.State=="待核实")?"待核实":lost?"心跳中断，请检查网络":
-                    exiting?"正在收回授权":liveCount>0?"中转中 · "+liveCount+" 条授权":busy?"正在处理":hosts.Count==0?"未配置主机":"当前无授权");
-            }
             Filter();
+            UpdateTrayAndIdleStatus(true);
             if(editing&&!exiting){Enable();break;}
-            string state=hosts.Count==0?"尚未配置主机。请点顶部「主机管理」一键扫描本机 SSH 并探测显卡。":
-                rows.Any(r=>r.State=="待核实")?"请核实组机状态，选择对应记录并重试收回。":
-                rows.Any(r=>r.Changing)?"正在向组机确认权限变更…":
-                lost?"组机心跳中断。失联约 15 分钟会自动停止，请检查网络。":
-                liveCount>0?liveCount+" 条授权生效中。请保持电脑在线，点 × 可收到托盘。":
-                busy?"正在处理，请稍候…":rows.Count==0?"本地便携管理（data\\）    ·    当前未开通":"当前未开通。再次使用时，请在“全部”中选原记录。";
-            if(state!=laststate){Status(state);laststate=state;}
             if(exiting&&!busy&&liveCount==0){
                 exiting=false;
                 if(rows.Any(r=>!r.Closed)){Status("有授权待核实。请检查对应主机后重试收回。");}
                 else if(files.Working){Status("已收回授权。请等文件操作完成再关闭。");}
                 else{quitting=true;w.Close();}
+            }
+            if(!borrowerBootLoaded){
+                borrowerBootLoaded=true;
+                if(borrowerDesk!=null)borrowerDesk.Activate();
             }
             if(!autoUpdateTriggered){
                 autoUpdateTriggered=true;
@@ -1908,6 +2112,29 @@ public class Desk {
             break;
         }
     }
+    void UpdateTrayAndIdleStatus(bool allowStatusUpdate){
+        int liveCount=rows.Count(r=>r.Live);
+        bool lost=rows.Any(r=>r.Live&&r.Raw.ContainsKey("keep_error")&&object.Equals(r.Raw["keep_error"],true));
+        if(tray!=null){
+            tray.Status(rows.Any(r=>r.State=="待核实")?"待核实":lost?"心跳中断，请检查网络":
+                exiting?"正在收回授权":liveCount>0?"中转中 · "+liveCount+" 条授权":busy?"正在处理":
+                hosts.Count==0?(importedLinks.Count>0?("已导入 "+importedLinks.Count+" 个连接"):"未配置主机"):"当前无授权");
+        }
+        if(editing&&!exiting)return;
+        string state=hosts.Count==0
+            ?(importedLinks.Count>0
+                ?("已导入 "+importedLinks.Count+" 个 GPU 连接。点击左侧连接可跳转「我要连卡」，双击直接打开终端。")
+                :"尚未配置主机。请点顶部「主机管理」一键扫描本机 SSH 并探测显卡。")
+            :rows.Any(r=>r.State=="待核实")?"请核实组机状态，选择对应记录并重试收回。"
+            :rows.Any(r=>r.Changing)?"正在向组机确认权限变更…"
+            :lost?"组机心跳中断。失联约 15 分钟会自动停止，请检查网络。"
+            :liveCount>0?liveCount+" 条授权生效中。请保持电脑在线，点 × 可收到托盘。"
+            :busy?"正在处理，请稍候…":rows.Count==0?"本地便携管理（data\\）    ·    当前未开通":"当前未开通。再次使用时，请在“全部”中选原记录。";
+        if((allowStatusUpdate||hosts.Count==0&&importedLinks.Count>0&&laststate.StartsWith("尚未配置主机"))&&state!=laststate){
+            Status(state);laststate=state;
+        }
+    }
+
     void Fatal(string error){if(failed||quitting)return;failed=true;Alert(error);w.Close();}
     void Start(){
         proc=new Process();

@@ -558,3 +558,46 @@ test('侧边栏精简为两行卡片且设置弹窗同步自动恢复开关', as
     { url: '/api/settings', auto_resume: true }
   ]);
 });
+
+test('侧边栏显示已导入连接，无授权记录时自动置顶展开并支持搜索和跳转', () => {
+  const { ui, state, el } = page();
+  state.state = {
+    app_version: '1.1.0',
+    github_repo: 'paperlark/gpu-share-manager',
+    platform: 'windows',
+    data_dir: 'D:\\GPUShareManager\\data',
+    settings: { auto_resume: false },
+    hosts: [],
+    rows: []
+  };
+  state.borrower = {
+    tailscale_ok: true,
+    links: [
+      { alias: 'gpu-4090_2-2', user: 'zhou', hostname: '10.144.48.1', port: '24483', net_mode: 'easytier', code_short: 'AAF7', et_status: { running: false, label: '待连接（SSH 自动拉起）' } },
+      { alias: 'gpu-xmu88', user: 'cx2', hostname: '10.144.178.1', port: '24342', net_mode: 'easytier', code_short: '1C25', et_status: { running: true, mode: 'p2p', label: 'P2P 直连 · 12ms' } }
+    ]
+  };
+  ui.renderSidebar();
+  assert.equal(el('brandSub').textContent, '已导入 2 个 GPU 连接');
+  assert.match(el('statusRight').textContent, /已导入 2 个连接/);
+  assert.equal(el('leaseFilters').style.display, 'none');
+  assert.equal(el('leaseList').style.display, 'none');
+  assert.equal(el('linkSection').style.display, '');
+  assert.match(el('linkList').innerHTML, /gpu-4090_2-2/);
+  assert.match(el('linkList').innerHTML, /已就绪/);
+  assert.match(el('linkList').innerHTML, /P2P 已连/);
+  el('searchInput').oninput({ target: { value: 'xmu88' } });
+  assert.match(el('linkList').innerHTML, /gpu-xmu88/);
+  assert.doesNotMatch(el('linkList').innerHTML, /gpu-4090_2-2/);
+  el('searchInput').oninput({ target: { value: '' } });
+  el('linkList').onclick({ target: { closest: () => ({ dataset: { alias: 'gpu-4090_2-2' } }) } });
+  assert.equal(state.selectedLink, 'gpu-4090_2-2');
+  assert.equal(state.tab, 'borrower');
+  assert.match(el('content').innerHTML, /selected-row/);
+  // 同时存在授权记录和已导入连接时，两者并存显示
+  state.state.rows = [{ unit: A, who: '甲', state: '使用中', host_label: 'lab' }];
+  ui.renderSidebar();
+  assert.equal(el('leaseFilters').style.display, '');
+  assert.equal(el('leaseList').style.display, '');
+  assert.equal(el('linkSection').style.display, '');
+});

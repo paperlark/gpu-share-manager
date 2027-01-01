@@ -156,6 +156,13 @@ public class MonitorDesk {
         return true;
     }
 
+    public bool SelectLink(string alias) {
+        if (!borrowerLinks.Any(l => l.Alias == alias)) return false;
+        SwitchTarget("link:" + alias);
+        RebuildTargetBar();
+        return true;
+    }
+
     public void SetBorrowerLinks(List<D> links) {
         var next = new List<BorrowerLinkItem>();
         if (links != null) {

@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "1.1.0",
+    [string]$Version = "1.1.1",
     [string]$Repo = "paperlark/gpu-share-manager",
     [string]$EmbedPythonZip = "",
     [string]$EasyTierWinZip = "",
@@ -12,6 +12,11 @@ $root = Split-Path -Parent $PSScriptRoot
 $fx = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
 $dist = Join-Path $root 'dist'
 $helper = Join-Path $PSScriptRoot 'pack_release.py'
+$pyCmd = Get-Command py -ErrorAction SilentlyContinue
+if (-not $pyCmd) { $pyCmd = Get-Command python -ErrorAction SilentlyContinue }
+if (-not $pyCmd) { $pyCmd = Get-Command python3 -ErrorAction SilentlyContinue }
+if (-not $pyCmd) { throw "Python 3 not found in PATH (tried py, python, python3)" }
+$pyExe = $pyCmd.Source
 New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
 if ([string]::IsNullOrWhiteSpace($EmbedPythonZip)) {
@@ -56,7 +61,7 @@ if ($LASTEXITCODE -ne 0) { throw "uninstall.exe build failed" }
 
 Write-Host "[3/6] Packing clean Windows embedded payload.zip (Python + EasyTier + CLI + Uninstaller + Web UI) ..."
 $payloadZip = Join-Path $dist 'payload.zip'
-& py -B $helper pack $root $payloadZip $EmbedPythonZip $uninstallOut $EasyTierWinZip
+& $pyExe -B $helper pack $root $payloadZip $EmbedPythonZip $uninstallOut $EasyTierWinZip
 if ($LASTEXITCODE -ne 0) { throw "payload.zip pack failed" }
 Remove-Item -LiteralPath $uninstallOut -Force
 
@@ -84,10 +89,10 @@ Remove-Item -LiteralPath $payloadZip -Force
 Write-Host "[5/6] Packing Linux portable package gpu-share-manager-linux-v$Version.tar.gz ..."
 $linuxName = "gpu-share-manager-linux-v$Version.tar.gz"
 $linuxOut = Join-Path $dist $linuxName
-& py -B $helper pack-linux $root $linuxOut $Version
+& $pyExe -B $helper pack-linux $root $linuxOut $Version
 if ($LASTEXITCODE -ne 0) { throw "Linux tarball pack failed" }
 
 Write-Host "[6/6] Generating dual-platform manifest.json and SHA256SUMS.txt ..."
 $fbArg = if ([string]::IsNullOrWhiteSpace($ForceBelow)) { "none" } else { $ForceBelow }
-& py -B $helper manifest $root $setupOut $linuxOut $Version $Repo ($ForceUpdate.IsPresent.ToString()) $fbArg $ForceAfterHours
+& $pyExe -B $helper manifest $root $setupOut $linuxOut $Version $Repo ($ForceUpdate.IsPresent.ToString()) $fbArg $ForceAfterHours
 if ($LASTEXITCODE -ne 0) { throw "manifest generation failed" }

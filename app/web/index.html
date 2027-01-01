@@ -49,6 +49,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .badge-muted { background: var(--surface); border: 1px solid var(--border); color: var(--muted); }
 .badge-accent { background: var(--accent-soft); color: var(--accent); }
 .lease-sub { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-links { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 10px; max-height: 220px; min-height: 0; }
+.sidebar-links.links-only { border-top: none; padding-top: 0; max-height: none; flex: 1; }
+.sidebar-sec-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--muted); padding: 0 2px; }
+.link-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; min-height: 0; }
+tr.selected-row td { background: var(--accent-soft); }
 .sidebar-foot { border-top: 1px solid var(--border); padding-top: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 .set-sec { font-size: 12px; font-weight: 600; color: var(--muted); margin: 12px 0 6px; }
 .set-card { background: var(--surface2); border: 1px solid var(--border); border-radius: 11px; padding: 11px 13px; display: flex; flex-direction: column; gap: 10px; }
@@ -176,13 +181,20 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
         <div class="brand-sub" id="brandSub">正在加载…</div>
       </div>
     </div>
-    <input class="search" id="searchInput" placeholder="搜索使用人、用途或设备…">
-    <div class="pills">
+    <input class="search" id="searchInput" placeholder="搜索使用人、用途、设备或连接…">
+    <div class="pills" id="leaseFilters">
       <button class="pill active" data-filter="all">全部</button>
       <button class="pill" data-filter="active">有效</button>
       <button class="pill" data-filter="closed">历史</button>
     </div>
     <div class="lease-list" id="leaseList"></div>
+    <div class="sidebar-links" id="linkSection" style="display:none">
+      <div class="sidebar-sec-head">
+        <span id="linkCounter">已导入连接</span>
+        <button class="link-btn" id="btnGoBorrower" style="font-size:11.5px;padding:0;color:var(--accent)">去连卡 →</button>
+      </div>
+      <div class="link-list" id="linkList"></div>
+    </div>
     <div class="sidebar-foot">
       <div style="display:flex;align-items:center;gap:6px">
         <button class="link-btn" id="btnSettings" style="color:var(--text);font-weight:600">⚙ 设置</button>
@@ -507,7 +519,7 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
 <script>
 const S = {
   state: null, peers: null, easytier: null, borrower: null,
-  tab: 'detail', filter: 'all', search: '', selectedUnit: null,
+  tab: 'detail', filter: 'all', search: '', selectedUnit: null, selectedLink: null,
   codeCache: {},
   fileUnit: '', fileSummary: null, filePage: null, fileDisk: '', fileRequest: 0,
   monSource: '', monWindow: 3600, monData: null, monTimer: null, monAuto: 5, monPending: null,
@@ -634,9 +646,10 @@ function renderSidebar() {
   const st = S.state;
   if (!st) return;
   const plat = st.platform === 'linux' ? 'Linux' : 'Windows';
+  const links = (S.borrower && S.borrower.links) || [];
   const hostSummary = st.hosts.length
     ? st.hosts.map(h => `${h.gpu_model || 'GPU'} × ${h.gpu_count}`).join(' / ')
-    : `${plat} 本地管理端`;
+    : (links.length ? `已导入 ${links.length} 个 GPU 连接` : `${plat} 本地管理端`);
   document.getElementById('brandSub').textContent = hostSummary;
   const verTag = document.getElementById('verTag');
   if (verTag) verTag.textContent = st.app_version ? `v${st.app_version}` : '';
@@ -649,8 +662,9 @@ function renderSidebar() {
   syncSettingsModal();
   document.getElementById('statusLeft').textContent = `数据目录：${st.data_dir}`;
   const ports = st.hosts.map(h => h.port).join(' / ');
-  document.getElementById('statusRight').textContent = `${plat} · ${ports ? 'TCP ' + ports : '未配置主机'}`;
+  document.getElementById('statusRight').textContent = `${plat} · ${ports ? 'TCP ' + ports : (links.length ? `已导入 ${links.length} 个连接` : '未配置主机')}`;
   renderLeaseList();
+  renderLinkList();
 }
 
 let leaseGroups = [];
@@ -710,10 +724,71 @@ document.getElementById('leaseList').onclick = e => {
   const node = e.target.closest('.lease-item');
   if (!node) return;
   S.selectedUnit = node.dataset.unit;
+  S.selectedLink = null;
   if (S.fileUnit !== S.selectedUnit) { S.fileUnit = S.selectedUnit; clearFilePreview(); }
   renderLeaseList();
+  renderLinkList();
   switchTab('detail');
 };
+
+function renderLinkList() {
+  const links = (S.borrower && S.borrower.links) || [];
+  const rows = (S.state && S.state.rows) || [];
+  const hasLinks = links.length > 0;
+  const linksOnly = rows.length === 0 && hasLinks;
+  const sec = document.getElementById('linkSection');
+  const list = document.getElementById('linkList');
+  const counter = document.getElementById('linkCounter');
+  const filters = document.getElementById('leaseFilters');
+  const leaseList = document.getElementById('leaseList');
+  if (filters) filters.style.display = linksOnly ? 'none' : '';
+  if (leaseList) leaseList.style.display = linksOnly ? 'none' : '';
+  if (!sec || !list) return;
+  sec.style.display = hasLinks ? '' : 'none';
+  if (sec.classList) sec.classList.toggle('links-only', linksOnly);
+  if (!hasLinks) { list.innerHTML = ''; return; }
+  const q = S.search.trim().toLowerCase();
+  const filtered = links.filter(l => {
+    if (!q) return true;
+    const label = (l.et_status && l.et_status.label) || '';
+    return `${l.alias} ${l.user} ${l.hostname} ${l.port} ${l.net_mode} ${l.code_short || ''} ${label}`.toLowerCase().includes(q);
+  });
+  if (counter) counter.textContent = `已导入连接 ${filtered.length}`;
+  if (!filtered.length) {
+    list.innerHTML = `<div class="muted" style="padding:8px 4px">没有匹配的连接</div>`;
+    return;
+  }
+  const tsOk = !!(S.borrower && S.borrower.tailscale_ok);
+  list.innerHTML = filtered.map(l => {
+    const isEt = l.net_mode === 'easytier';
+    const isLan = l.net_mode === 'lan';
+    const etSt = isEt && l.et_status ? l.et_status : null;
+    const etRun = !!(etSt && etSt.running);
+    const badge = isEt
+      ? (etRun ? (etSt.mode === 'p2p' ? 'P2P 已连' : '已连通') : '已就绪')
+      : (isLan ? '局域网' : 'Tailscale');
+    const badgeCls = (isEt && etRun) || (!isEt && !isLan && tsOk) ? 'badge-ok' : 'badge-accent';
+    const target = `${l.user ? l.user + '@' : ''}${l.hostname}:${l.port}`;
+    const sub = isEt ? (etRun && etSt.label ? `${etSt.label} · ${target}` : `EasyTier · ${target}`) : target;
+    const tip = `ssh ${l.alias}\n${target}${isEt && etSt && etSt.label ? '\n' + etSt.label : ''}`;
+    return `<div class="lease-item ${l.alias === S.selectedLink ? 'selected' : ''}" data-alias="${esc(l.alias)}" title="${esc(tip)}">
+      <div class="lease-top">
+        <span class="lease-who">${esc(l.alias)}</span>
+        <span class="badge ${badgeCls}">${esc(badge)}</span>
+      </div>
+      <div class="lease-sub">${esc(sub)}</div>
+    </div>`;
+  }).join('');
+}
+
+document.getElementById('linkList').onclick = e => {
+  const node = e.target.closest('.lease-item');
+  if (!node || !node.dataset.alias) return;
+  S.selectedLink = node.dataset.alias;
+  renderLinkList();
+  switchTab('borrower');
+};
+document.getElementById('btnGoBorrower').onclick = () => switchTab('borrower');
 
 function syncTabs() {
   document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
@@ -1904,7 +1979,7 @@ function renderBorrower() {
         const badge = isEt
           ? `<span class="badge badge-accent">${l.has_ts_fallback ? 'EasyTier+TS备用' : ('EasyTier·' + (l.et_lock === false ? '不限机' : '锁单机'))}</span>${etSt ? `<div class="muted" style="font-size:11px;margin-top:3px">${esc(etSt.label || '')}</div>` : ''}`
           : `<span class="badge badge-accent">${l.net_mode === 'lan' ? '局域网直连' : 'Tailscale'}</span>`;
-        return `<tr>
+        return `<tr class="${l.alias === S.selectedLink ? 'selected-row' : ''}">
         <td><strong>${esc(l.alias)}</strong></td>
         <td>${esc(l.user)}@${esc(l.hostname)}:${esc(l.port)}</td>
         <td>${badge}</td>
@@ -1941,7 +2016,11 @@ function renderBorrower() {
   };
 }
 async function loadBorrower() {
-  try { S.borrower = await api('GET', '/api/borrower/status'); if (S.tab === 'borrower') renderBorrower(); }
+  try {
+    S.borrower = await api('GET', '/api/borrower/status');
+    renderSidebar();
+    if (S.tab === 'borrower') renderBorrower();
+  }
   catch (e) { toast(e.message, true); }
 }
 async function testLink(alias) {
@@ -1950,7 +2029,7 @@ async function testLink(alias) {
   try {
     const res = await api('POST', '/api/borrower/test', { alias });
     const etLine = (res.et_status && res.et_status.label) ? `<br>EasyTier 通道：${esc(res.et_status.label)}` : '';
-    if (res.links && S.borrower) { S.borrower.links = res.links; renderBorrower(); }
+    if (res.links && S.borrower) { S.borrower.links = res.links; renderSidebar(); renderBorrower(); }
     const box2 = document.getElementById('bTestResult');
     if (box2) box2.innerHTML = `<div class="kv"><div class="kv-k" style="color:var(--ok)">连接 ${esc(alias)} 测试通过</div>
       <div class="kv-v">${(res.gpus||[]).map(g=>'GPU: '+esc(g)).join('<br>')}${(res.spaces||[]).length ? '<br>' + res.spaces.map(esc).join('<br>') : ''}${etLine}</div></div>`;
@@ -2251,7 +2330,7 @@ document.querySelectorAll('.sidebar .pill').forEach(p => p.onclick = () => {
   document.querySelectorAll('.sidebar .pill').forEach(x => x.classList.toggle('active', x === p));
   renderLeaseList();
 });
-document.getElementById('searchInput').oninput = e => { S.search = e.target.value; renderLeaseList(); };
+document.getElementById('searchInput').oninput = e => { S.search = e.target.value; renderLeaseList(); renderLinkList(); };
 document.getElementById('btnNewGrant').onclick = () => openGrantModal(null);
 document.getElementById('btnSettings').onclick = openSettingsModal;
 document.getElementById('setAutoResume').onchange = async e => {

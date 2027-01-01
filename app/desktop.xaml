@@ -205,7 +205,12 @@
  <Grid Background="{DynamicResource CanvasBg}">
   <Grid.ColumnDefinitions><ColumnDefinition Width="294"/><ColumnDefinition/></Grid.ColumnDefinitions>
   <Grid Margin="16,18,16,14" Name="Side">
-   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Grid.RowDefinitions>
+    <RowDefinition Height="Auto"/>
+    <RowDefinition Height="*" Name="LeaseAreaRow"/>
+    <RowDefinition Height="Auto" Name="LinkAreaRow"/>
+    <RowDefinition Height="Auto"/>
+   </Grid.RowDefinitions>
    <StackPanel>
     <StackPanel Orientation="Horizontal" Margin="6,0,0,16">
      <Border Name="Logo" Width="40" Height="40" CornerRadius="11">
@@ -222,12 +227,14 @@
      </StackPanel>
     </StackPanel>
     <Grid><TextBox Name="Query" Padding="32,8,8,8" MaxLength="80" Height="36" FontSize="13"/><TextBlock Style="{StaticResource icon}" Margin="11,0,0,0" Foreground="{DynamicResource Muted}" HorizontalAlignment="Left" IsHitTestVisible="False" Text="&#xE721;"/>
-     <TextBlock Name="SearchHint" Text="搜索使用人、用途或设备" Style="{StaticResource soft}" Margin="33,0,0,0" IsHitTestVisible="False"/>
+     <TextBlock Name="SearchHint" Text="搜索使用人、用途、设备或连接" Style="{StaticResource soft}" Margin="33,0,0,0" IsHitTestVisible="False"/>
     </Grid>
-    <Border Background="{DynamicResource Group}" Padding="3" CornerRadius="8" Margin="0,10,0,14"><UniformGrid Rows="1" Name="Filters">
-     <RadioButton Name="All" Content="全部" IsChecked="True"/><RadioButton Name="Active" Content="有效"/><RadioButton Name="Past" Content="历史"/>
-    </UniformGrid></Border>
-    <TextBlock Name="Counter" Text="授权记录" Style="{StaticResource soft}" Margin="6,0,0,6"/>
+    <StackPanel Name="LeaseHeaderPanel">
+     <Border Background="{DynamicResource Group}" Padding="3" CornerRadius="8" Margin="0,10,0,14"><UniformGrid Rows="1" Name="Filters">
+      <RadioButton Name="All" Content="全部" IsChecked="True"/><RadioButton Name="Active" Content="有效"/><RadioButton Name="Past" Content="历史"/>
+     </UniformGrid></Border>
+     <TextBlock Name="Counter" Text="授权记录" Style="{StaticResource soft}" Margin="6,0,0,6"/>
+    </StackPanel>
    </StackPanel>
    <ListBox Grid.Row="1" Name="Records" Foreground="{DynamicResource Ink}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch">
     <ListBox.Template><ControlTemplate TargetType="ListBox">
@@ -246,7 +253,36 @@
     </DataTemplate></ListBox.ItemTemplate>
    </ListBox>
    <TextBlock Name="NoRecords" Grid.Row="1" Text="暂无授权记录" Style="{StaticResource soft}" VerticalAlignment="Top" Margin="6,6"/>
-   <StackPanel Grid.Row="2">
+   <Grid Grid.Row="2" Name="ImportedLinksSection" Visibility="Collapsed">
+    <Grid.RowDefinitions>
+     <RowDefinition Height="Auto"/>
+     <RowDefinition Height="Auto"/>
+     <RowDefinition Height="*"/>
+    </Grid.RowDefinitions>
+    <Border Name="ImportedLinksDivider" Height="1" Background="{DynamicResource Line}" Margin="4,10,4,8"/>
+    <DockPanel Grid.Row="1" Margin="6,4,2,6">
+     <Button Name="GoBorrowerSidebarBtn" DockPanel.Dock="Right" Style="{StaticResource flat}" Height="22" Padding="6,0" FontSize="11.5" Foreground="{DynamicResource Link}" Content="去连卡 →" ToolTip="打开「我要连卡」导入新连接或管理连接"/>
+     <TextBlock Name="ImportedLinksCounter" Text="已导入连接" Style="{StaticResource soft}"/>
+    </DockPanel>
+    <ListBox Grid.Row="2" Name="ImportedLinks" Foreground="{DynamicResource Ink}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled" HorizontalContentAlignment="Stretch" MaxHeight="200">
+     <ListBox.Template><ControlTemplate TargetType="ListBox">
+      <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" CanContentScroll="True" Focusable="False" Background="Transparent">
+       <ItemsPresenter/>
+      </ScrollViewer>
+     </ControlTemplate></ListBox.Template>
+     <ListBox.ItemTemplate><DataTemplate>
+      <StackPanel ToolTip="{Binding SidebarTip}">
+       <DockPanel>
+        <Border Background="{Binding Tint}" DockPanel.Dock="Right" CornerRadius="6" Padding="7,2" VerticalAlignment="Center"><TextBlock Text="{Binding Badge}" Foreground="{Binding Tone}" FontSize="11"/></Border>
+        <TextBlock Text="{Binding Alias}" Margin="0,0,6,0" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+       </DockPanel>
+       <TextBlock Text="{Binding SidebarSub}" FontSize="12" Foreground="{DynamicResource Muted}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis"/>
+      </StackPanel>
+     </DataTemplate></ListBox.ItemTemplate>
+    </ListBox>
+    <TextBlock Name="NoImportedLinks" Grid.Row="2" Text="没有匹配的连接" Style="{StaticResource soft}" VerticalAlignment="Top" Margin="6,6" Visibility="Collapsed"/>
+   </Grid>
+   <StackPanel Grid.Row="3">
     <Border Height="1" Background="{DynamicResource Line}" Margin="4,10,4,8"/>
     <DockPanel Margin="2,0,4,0" VerticalAlignment="Center">
      <CheckBox Name="Dark" DockPanel.Dock="Right" Style="{StaticResource ToggleSwitch}" ToolTip="切换深色模式" AutomationProperties.Name="深色模式">
@@ -267,7 +303,7 @@
         </Border>
        </StackPanel>
       </Border>
-      <TextBlock Name="VersionTag" Text="v1.1.0" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="5,0,0,0"/>
+      <TextBlock Name="VersionTag" Text="v1.1.1" FontSize="11.5" Foreground="{DynamicResource Muted}" VerticalAlignment="Center" Margin="5,0,0,0"/>
      </StackPanel>
     </DockPanel>
    </StackPanel>

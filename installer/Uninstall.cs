@@ -16,7 +16,7 @@ using Microsoft.Win32;
 public static class UninstallerProgram {
     public const string AppTitle = "GPU 共享管理器";
     public const string ExeName = "GPU 共享管理器.exe";
-    public const string AppVersion = "1.1.0";
+    public const string AppVersion = "1.1.1";
     const string UninstallRegPath = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\GPUShareManager";
 
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Auto)]
