@@ -764,6 +764,17 @@ def _apply_linux_tarball(archive_path: Path, install_dir: Path, *, force: bool =
         if force:
             cmd.append("--force")
 
+        if force and (was_non_systemd or _linux_systemd_active()):
+            try:
+                import daemon as daemon_mod
+                daemon_mod.daemon_request("POST", "/api/shutdown", {"reason": "upgrade"}, timeout=4.0)
+            except Exception:
+                pass
+            try:
+                hosts_store.write_upgrade_resume_marker()
+            except Exception:
+                pass
+
         res = sp.run(cmd, capture_output=True, text=True, timeout=180)
         if res.returncode != 0:
             detail = (res.stderr or res.stdout or "").strip()
@@ -844,8 +855,8 @@ def apply_update(
 
     if active_leases_count > 0 and not force:
         raise RuntimeError(
-            f"检测到当前有 {active_leases_count} 条生效中的 GPU 授权，已中止自动升级以防中断对方任务。"
-            "请先撤销授权后重试，或加 --force 强制升级。"
+            f"检测到当前有 {active_leases_count} 条生效中的 GPU 授权，已中止命令行自动升级以防意外打断。"
+            "可直接加 --force 强制原地升级（重启后将自动按原连接码恢复未过期授权），或在桌面端直接点击更新。"
         )
 
     dl_url = info.get("installer_url") or ""

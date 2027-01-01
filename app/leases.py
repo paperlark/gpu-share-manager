@@ -276,6 +276,7 @@ class Manager:
         self.guard = threading.RLock()
         self.stop_event = threading.Event()
         self.preserve_on_stop = False
+        self.preserve_for_upgrade = False
         self.workers = 0
         self.delete_after = set()
         self.sessions = {}
@@ -322,17 +323,22 @@ class Manager:
 
     _resume_retry_delays = (0, 5, 10, 15)
 
-    def shutdown(self, preserve_for_resume=False):
+    def shutdown(self, preserve_for_resume=False, *, upgrade=False):
         if preserve_for_resume:
             with self.guard:
                 self.preserve_on_stop = True
+                if upgrade:
+                    self.preserve_for_upgrade = True
                 changed = False
                 rows = self.rows.copy()
                 for unit, row in rows.items():
                     if row.get("state") == "使用中" and unit in self.sessions:
                         sess = self.sessions[unit]
                         if not sess.stop.is_set():
-                            rows[unit] = dict(row, state="待核实", resume_on_start=True)
+                            upd = dict(row, state="待核实", resume_on_start=True)
+                            if upgrade or self.preserve_for_upgrade:
+                                upd["resume_after_upgrade"] = True
+                            rows[unit] = upd
                             changed = True
                 if changed:
                     self.save(rows)
@@ -689,7 +695,7 @@ class Manager:
             if source:
                 old = rows[source].copy()
                 for field in ("profile_id", "sealed_profile", "sealed_code", "sealed_et_room", "has_code",
-                              "public_key", "peer_id", "relay_ip", "reused", "resume_on_start"):
+                              "public_key", "peer_id", "relay_ip", "reused", "resume_on_start", "resume_after_upgrade"):
                     old.pop(field, None)
                 old["archived"] = True
                 rows[source] = old
@@ -760,7 +766,7 @@ class Manager:
             self.archive_event(unit, result)
             if not result["closed"]:
                 raise RuntimeError("组机仍未确认服务停止。")
-            self.update(unit, state=state, ended=time.time(), resume_on_start=False)
+            self.update(unit, state=state, ended=time.time(), resume_on_start=False, resume_after_upgrade=False)
             stopped = True
             if not self.rows[unit].get("profile_id"):
                 self.package(unit).unlink(missing_ok=True)
@@ -904,15 +910,16 @@ class Manager:
             elif last_err and not self.stop_event.is_set():
                 self.events.put(("error", f"自动恢复 {who or source_unit} 失败：{last_err}"))
 
-    def recover(self):
-        """Reconcile interrupted leases; auto-resume unexpired ones only when explicitly enabled."""
+    def recover(self, *, force_resume_upgrade=False):
+        """Reconcile interrupted leases; auto-resume unexpired ones when enabled or after an in-place upgrade."""
         auto_resume = bool(hosts_store.load_settings().get("auto_resume", False))
         to_resume = []
         for unit, row in self.snapshot().items():
             if row["state"] != "待核实":
                 continue
             orig = dict(row)
-            want_resume = auto_resume and self._can_auto_resume(orig)
+            from_upgrade = bool(orig.get("resume_after_upgrade")) or bool(force_resume_upgrade)
+            want_resume = (auto_resume or from_upgrade) and self._can_auto_resume(orig)
             reason = "已到期" if row["expires"] is not None and time.time() >= row["expires"] else "已撤销"
             if not want_resume:
                 try:
@@ -938,7 +945,10 @@ class Manager:
                 to_resume.append((unit, orig))
             elif last_exc is not None:
                 if unit in self.rows and self.rows[unit].get("state") == "待核实":
-                    self.update(unit, resume_on_start=True)
+                    keep = {"resume_on_start": True}
+                    if from_upgrade:
+                        keep["resume_after_upgrade"] = True
+                    self.update(unit, **keep)
                 self.events.put(("error", f"{unit} · 自动恢复前核实失败：{describe(last_exc)}"))
 
         if to_resume and not self.stop_event.is_set():
@@ -982,12 +992,12 @@ class Manager:
                 if delete:
                     self.delete_after.add(unit)
                 session.stop.set()
-                self.update(unit, state="收回中", resume_on_start=False)
+                self.update(unit, state="收回中", resume_on_start=False, resume_after_upgrade=False)
                 return session.stopped
             elif not self.pending and self.rows[unit]["state"] == "待核实":
                 if delete:
                     self.delete_after.add(unit)
-                self.update(unit, resume_on_start=False)
+                self.update(unit, resume_on_start=False, resume_after_upgrade=False)
                 return self.run_task(self.finish, unit, "已撤销")
             else:
                 raise ValueError("记录状态已变化，请重新选择。")
@@ -1309,7 +1319,8 @@ class Manager:
                 if row:
                     if self.preserve_on_stop and not session.stop.is_set():
                         if row.get("state") not in CLOSED:
-                            self.update(unit, state="待核实", resume_on_start=True)
+                            extra = {"resume_after_upgrade": True} if self.preserve_for_upgrade else {}
+                            self.update(unit, state="待核实", resume_on_start=True, **extra)
                         if not session.stopped.done():
                             session.stopped.set_result(unit)
                     else:
@@ -1736,7 +1747,8 @@ class Manager:
                 await asyncio.sleep(0.15)
             if self.preserve_on_stop and not session.stop.is_set():
                 info["skip_exit_cleanup"] = True
-                self.update(unit, state="待核实", resume_on_start=True)
+                extra = {"resume_after_upgrade": True} if self.preserve_for_upgrade else {}
+                self.update(unit, state="待核实", resume_on_start=True, **extra)
             else:
                 self.update(unit, state="收回中")
         finally:

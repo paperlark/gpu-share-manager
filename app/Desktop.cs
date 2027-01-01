@@ -408,6 +408,7 @@ public class Desk {
         if(monitor!=null)monitor.Stop();
         if(proc!=null&&!proc.HasExited){
             try{Send(new{op="quit",reason=reason});}catch{}
+            try{proc.StandardInput.Close();}catch{}
             if(waitMs>0){
                 try{proc.WaitForExit(waitMs);}catch{}
             }
@@ -416,6 +417,12 @@ public class Desk {
     public void HandleSessionEnding(){
         sessionEnding=true;
         SendQuit("system_shutdown",3500);
+    }
+    public void HandleUpgradeQuit(){
+        if(quitting)return;
+        Status("收到升级程序请求，正在保存当前状态并退出以完成原地更新…");
+        SendQuit("upgrade",5000);
+        try{w.Close();}catch{}
     }
     void OpenSettingsDialog(){
         ClearShareSpotlight();
@@ -871,10 +878,9 @@ public class Desk {
         timer.Tick+=(s,e)=>{if(!w.IsVisible)return;if(editing)Enable();else {Clock();EstimateChange();}};
         timer.Start();
         w.Closing+=(s,e)=>{
-            if(failed||sessionEnding||(tray!=null&&tray.IsSessionEnding))return;
-            if(!quitting&&tray!=null&&tray.HideInstead(e))return;
+            if(failed||quitting||sessionEnding||(tray!=null&&tray.IsSessionEnding))return;
+            if(tray!=null&&tray.HideInstead(e))return;
             if(files.Working){e.Cancel=true;Alert("文件操作尚未完成。可在授权详情中单独撤销授权。");return;}
-            if(quitting)return;
             int count=rows.Count(r=>r.Live);
             if(busy||waiting||exiting){e.Cancel=true;Alert("正在处理授权，请等待操作完成。");}
             else if(count>0){
@@ -886,7 +892,7 @@ public class Desk {
             else if(rows.Any(r=>!r.Closed)&&!Ask("组机状态待核实。退出后，下次启动会重试收回。确认退出？"))e.Cancel=true;
         };
         w.Closed+=(s,e)=>{
-            SendQuit(sessionEnding?"system_shutdown":"exit",sessionEnding?3000:0);
+            SendQuit(sessionEnding?"system_shutdown":"exit",sessionEnding?3500:1500);
             if(Application.Current!=null)try{Application.Current.Shutdown();}catch{}
         };
     }
@@ -1040,15 +1046,16 @@ public class Desk {
         if(!string.IsNullOrEmpty(notes))body.AppendLine("\n更新内容：\n"+notes);
         body.AppendLine("\n覆盖安装会自动完整保留你的 data\\ 配置与历史记录，不会丢失主机与授权历史。");
         int liveCount=rows.Count(r=>r.Live);
-        if(liveCount>0)body.AppendLine("\n注意：当前有 "+liveCount+" 条生效中的授权，升级安装程序启动前请先结束活跃授权。");
+        if(liveCount>0){
+            body.AppendLine("\n当前有 "+liveCount+" 条生效中的授权：原地更新期间会短暂重启管理程序（约数秒），重启新版后会自动按原连接码与剩余时长恢复这些授权（工作目录保留，对方重连即可继续）。");
+        }else if(importedLinks.Count>0){
+            body.AppendLine("\n已导入的 "+importedLinks.Count+" 个 GPU 连接与正在使用的 SSH / VS Code 终端均不受影响，更新期间无需关闭终端。");
+        }
 
         string title=force?"发现必须安装的版本更新":"发现新版本 v"+latest;
         if(!string.IsNullOrEmpty(url)){
-            if(Appearance.Prompt(w,title,body.ToString(),"下载并安装更新",force)){
-                if(rows.Count(r=>r.Live)>0){
-                    Alert("当前有生效中的授权，为避免中断对方任务，请先在「授权详情」中结束所有活跃授权，再点击左下角「有更新」或「设置 → 版本更新」立即升级。");
-                    return;
-                }
+            string okLabel=liveCount>0?"立即更新并自动恢复":"下载并安装更新";
+            if(Appearance.Prompt(w,title,body.ToString(),okLabel,force)){
                 updateDownloading=true;
                 updateStatusText="正在下载 v"+latest+"…";
                 UpdateVersionBadge();
@@ -1993,10 +2000,16 @@ public class Desk {
                 break;
             }
             string installerPath=Convert.ToString(m["path"]);
-            Status("安装包已校验通过，正在原地更新并重启…");
+            if(string.IsNullOrEmpty(installerPath)||!File.Exists(installerPath)){
+                Alert("找不到已下载的安装包："+installerPath);
+                break;
+            }
+            Status("安装包已校验通过，正在保存会话状态并启动原地更新…");
             try{
-                Process.Start(new ProcessStartInfo(installerPath,"--upgrade \""+AppPaths.AppDir.TrimEnd('\\')+"\""){UseShellExecute=true});
-                quitting=true;w.Close();
+                SendQuit("upgrade",5000);
+                string upArgs="--upgrade \""+AppPaths.AppDir.TrimEnd('\\')+"\" --wait-pid "+Process.GetCurrentProcess().Id;
+                Process.Start(new ProcessStartInfo(installerPath,upArgs){UseShellExecute=true});
+                w.Close();
             }catch(Exception ex){
                 Alert("已下载安装包到 "+installerPath+"，但未能自动启动："+ex.Message);
             }
@@ -2220,7 +2233,7 @@ public class Desk {
                 }
                 app.MainWindow=ui.w;
                 app.ShutdownMode=ShutdownMode.OnExplicitShutdown;
-                using(ui.tray=new TrayHost(ui.w,activation,ui.HandleSessionEnding)){
+                using(ui.tray=new TrayHost(ui.w,activation,ui.HandleSessionEnding,ui.HandleUpgradeQuit)){
                     if(startMinimized){
                         app.Dispatcher.BeginInvoke(new Action(()=>{
                             if(ui.proc!=null)return;

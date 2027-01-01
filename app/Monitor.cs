@@ -1420,8 +1420,9 @@ public class MonitorDesk {
     public void Stop() {
         closing = true;
         if (autoTimer != null) autoTimer.Stop();
-        if (proc != null && !proc.HasExited) {
-            try { proc.StandardInput.Close(); } catch { }
+        if (proc != null) {
+            try { if (!proc.HasExited) proc.StandardInput.Close(); } catch { }
+            try { if (!proc.HasExited && !proc.WaitForExit(350)) proc.Kill(); } catch { }
         }
     }
 }

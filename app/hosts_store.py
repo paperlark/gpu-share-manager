@@ -90,6 +90,63 @@ def settings_file() -> Path:
     return data_dir() / "settings.json"
 
 
+def upgrade_resume_file() -> Path:
+    return data_dir() / ".upgrade_resume"
+
+
+def write_upgrade_resume_marker() -> Path:
+    import secrets
+    import time
+    import platform_compat
+
+    path = upgrade_resume_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".upgrade_resume.{secrets.token_hex(4)}.tmp")
+    payload = {"ts": int(time.time()), "from_upgrade": True}
+    try:
+        tmp.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+        platform_compat.replace_file(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+    return path
+
+
+def has_recent_upgrade_resume_marker(max_age_sec: float = 600.0) -> bool:
+    import time
+
+    path = upgrade_resume_file()
+    if not path.is_file():
+        return False
+    now = time.time()
+    ts = None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        if isinstance(raw, dict) and raw.get("ts") is not None:
+            ts = float(raw["ts"])
+    except Exception:
+        ts = None
+    if ts is None:
+        try:
+            ts = float(path.stat().st_mtime)
+        except OSError:
+            return False
+    age = now - ts
+    if -60.0 <= age <= max_age_sec:
+        return True
+    try:
+        path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return False
+
+
+def clear_upgrade_resume_marker() -> None:
+    try:
+        upgrade_resume_file().unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
 def load_settings() -> dict:
     path = settings_file()
     out = dict(DEFAULT_SETTINGS)

@@ -240,8 +240,76 @@ class LeaseTests(LocalCase):
         self.assertTrue(self.mgr.preserve_on_stop)
         self.assertEqual(self.mgr.rows[A]["state"], "待核实")
         self.assertTrue(self.mgr.rows[A]["resume_on_start"])
+        self.assertFalse(self.mgr.rows[A].get("resume_after_upgrade", False))
         self.assertEqual(self.mgr.rows[B]["state"], "使用中")
         self.assertFalse(self.mgr.rows[B].get("resume_on_start", False))
+
+    def test_upgrade_shutdown_auto_resumes_even_when_auto_resume_disabled(self):
+        leases.hosts_store.save_settings({"auto_resume": False})
+        self._seed_resumable(A, expires=time.time() + 3600, resume_on_start=True)
+        self.mgr.update(A, state="使用中")
+        self.mgr.sessions[A] = leases.Session()
+        self.record(B, "使用中")
+        self.mgr.sessions[B].stop.set()
+
+        self.mgr.shutdown(preserve_for_resume=True, upgrade=True)
+        self.assertTrue(self.mgr.rows[A]["resume_after_upgrade"])
+        self.assertFalse(self.mgr.rows[B].get("resume_after_upgrade", False))
+
+        # Simulate fresh Manager startup after upgrade with auto_resume still False.
+        mgr2 = leases.Manager(self.mgr.root, self.mgr.target, config=self.mgr.config)
+        mgr2._resume_retry_delays = (0,)
+        called = []
+        done_ev = leases.threading.Event()
+
+        def fake_grant(*args, **kwargs):
+            called.append((args, kwargs))
+            if kwargs.get("on_live"):
+                kwargs["on_live"]("gpu-lease-eeeeeeeeeeeeeeee")
+            done_ev.set()
+
+        with patch.object(leases, "audit", return_value={"closed": True}), \
+                patch.object(mgr2, "grant", side_effect=fake_grant):
+            mgr2.recover()
+            self.assertTrue(done_ev.wait(timeout=3.0))
+        self.assertEqual(len(called), 1)
+        self.assertEqual(called[0][1]["source"], A)
+        self.assertTrue(called[0][1]["auto_resumed"])
+
+    def test_upgrade_resume_marker_resumes_unexpired_only_and_clears_marker(self):
+        leases.hosts_store.save_settings({"auto_resume": False})
+        self.mgr._resume_retry_delays = (0,)
+        self._seed_resumable(A, expires=time.time() + 3600, resume_on_start=True)
+        self._seed_resumable(B, expires=time.time() - 30, resume_on_start=True)
+        c_unit = "gpu-lease-cccccccccccccccc"
+        self._seed_resumable(c_unit, expires=None, resume_on_start=False)
+
+        leases.hosts_store.write_upgrade_resume_marker()
+        self.assertTrue(leases.hosts_store.has_recent_upgrade_resume_marker())
+
+        called = []
+        done_ev = leases.threading.Event()
+
+        def fake_grant(*args, **kwargs):
+            called.append((args, kwargs))
+            if kwargs.get("on_live"):
+                kwargs["on_live"]("gpu-lease-ffffffffffffffff")
+            done_ev.set()
+
+        with patch.object(leases, "audit", return_value={"closed": True}), \
+                patch.object(self.mgr, "grant", side_effect=fake_grant):
+            self.mgr.recover(force_resume_upgrade=True)
+            self.assertTrue(done_ev.wait(timeout=3.0))
+        self.assertEqual(len(called), 1)
+        self.assertEqual(called[0][1]["source"], A)
+        self.assertEqual(self.mgr.rows[B]["state"], "已到期")
+        self.assertEqual(self.mgr.rows[c_unit]["state"], "已撤销")
+
+        # Stale marker older than max_age_sec must be ignored and deleted.
+        marker = leases.hosts_store.upgrade_resume_file()
+        marker.write_text('{"ts": 1000, "from_setup": true}\n', encoding="utf-8")
+        self.assertFalse(leases.hosts_store.has_recent_upgrade_resume_marker(max_age_sec=600.0))
+        self.assertFalse(marker.exists())
 
     def test_settings_roundtrip_via_service_core(self):
         self.assertFalse(self.core.get_settings()["auto_resume"])

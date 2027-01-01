@@ -18,9 +18,16 @@ public sealed class TrayHost : IDisposable {
     readonly Forms.ContextMenuStrip menu;
     readonly Forms.ToolStripMenuItem state;
     readonly RegisteredWaitHandle wake;
+    readonly EventWaitHandle upgradeQuitEvent;
+    readonly RegisteredWaitHandle upgradeWake;
     bool disposed, exitRequested, shownHint, ending;
     WindowState lastState=WindowState.Normal;
     public bool IsSessionEnding { get { return ending; } }
+
+    public static string UpgradeEventName(string dataDir) {
+        string scope=AppPaths.ShortHash(dataDir);
+        return @"Local\GpuShareManager.UpgradeQuit."+scope+"."+WindowsIdentity.GetCurrent().User.Value;
+    }
 
     public static EventWaitHandle First(string appId) {
         bool first;
@@ -48,7 +55,7 @@ public sealed class TrayHost : IDisposable {
         }
     }
 
-    public TrayHost(Window w, EventWaitHandle activation, Action onSessionEnding = null) {
+    public TrayHost(Window w, EventWaitHandle activation, Action onSessionEnding = null, Action onUpgradeQuit = null) {
         window=w;
         caption="GPU 共享管理器";
         artwork=DrawIcon();
@@ -66,6 +73,12 @@ public sealed class TrayHost : IDisposable {
         window.Closed+=(s,e)=>Dispose();
         Application.Current.SessionEnding+=(s,e)=>{ending=true;if(onSessionEnding!=null)try{onSessionEnding();}catch{}};
         wake=ThreadPool.RegisterWaitForSingleObject(activation,(s,t)=>Post(Reveal),null,Timeout.Infinite,false);
+        if(onUpgradeQuit!=null){
+            try{
+                upgradeQuitEvent=new EventWaitHandle(false,EventResetMode.AutoReset,UpgradeEventName(AppPaths.DataDir));
+                upgradeWake=ThreadPool.RegisterWaitForSingleObject(upgradeQuitEvent,(s,t)=>Post(onUpgradeQuit),null,Timeout.Infinite,false);
+            }catch{}
+        }
     }
 
     void Post(Action action) {
@@ -116,6 +129,8 @@ public sealed class TrayHost : IDisposable {
         if(disposed)return;
         disposed=true;
         if(wake!=null)wake.Unregister(null);
+        if(upgradeWake!=null)upgradeWake.Unregister(null);
+        if(upgradeQuitEvent!=null)try{upgradeQuitEvent.Dispose();}catch{}
         icon.Visible=false;
         icon.Dispose();menu.Dispose();artwork.Dispose();
     }

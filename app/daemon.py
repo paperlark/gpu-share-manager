@@ -57,6 +57,7 @@ class LocalDaemonServer:
         self._lock_fp = None
         self._shutdown_event = threading.Event()
         self._preserve_on_stop = False
+        self._preserve_for_upgrade = False
 
     def _valid_host(self, host_header: str) -> bool:
         allowed = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
@@ -220,6 +221,10 @@ class LocalDaemonServer:
                 try:
                     body = self._read_json()
                     if route == "/api/shutdown":
+                        reason = str((body or {}).get("reason") or "exit")
+                        if reason == "upgrade":
+                            daemon._preserve_on_stop = True
+                            daemon._preserve_for_upgrade = True
                         self._send_json(200, {"ok": True})
                         threading.Thread(target=daemon.request_stop, daemon=True).start()
                         return
@@ -379,7 +384,10 @@ class LocalDaemonServer:
                 pass
             self.httpd = None
         try:
-            self.core.shutdown(preserve_for_resume=self._preserve_on_stop)
+            self.core.shutdown(
+                preserve_for_resume=self._preserve_on_stop,
+                upgrade=self._preserve_for_upgrade,
+            )
         finally:
             try:
                 sf = daemon_state_file()

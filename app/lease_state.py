@@ -143,6 +143,7 @@ def attach_managers(managers, locks, attach_errors, on_error):
     pending = {}
     try:
         hosts = read_hosts()
+        upgrade_resume = hosts_store.has_recent_upgrade_resume_marker()
         for target in hosts:
             if target in managers:
                 continue
@@ -156,11 +157,14 @@ def attach_managers(managers, locks, attach_errors, on_error):
                 continue
             pending[target] = (root, lock)
         if not pending:
+            if upgrade_resume and (not hosts or all(h in managers for h in hosts)):
+                hosts_store.clear_upgrade_resume_marker()
             return hosts
 
         # Other managers may have edited or deleted a target before its lock
         # became ours. Only use configurations read after all locks are held.
         hosts = read_hosts()
+        from functools import partial
         from leases import Manager
         for target, (root, lock) in list(pending.items()):
             if target not in hosts:
@@ -178,7 +182,12 @@ def attach_managers(managers, locks, attach_errors, on_error):
             del pending[target]
             managers[target] = manager
             if manager.has_active():
-                manager.run_task(manager.recover)
+                if upgrade_resume:
+                    manager.run_task(partial(manager.recover, force_resume_upgrade=True))
+                else:
+                    manager.run_task(manager.recover)
+        if upgrade_resume and all(h in managers for h in hosts):
+            hosts_store.clear_upgrade_resume_marker()
         return hosts
     finally:
         for _, lock in pending.values():

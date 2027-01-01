@@ -305,7 +305,10 @@ public class FileDesk {
 
     public void Stop() {
         closing = true;
-        if (proc != null && !proc.HasExited) proc.StandardInput.Close();
+        if (proc != null) {
+            try { if (!proc.HasExited) proc.StandardInput.Close(); } catch { }
+            try { if (!proc.HasExited && !proc.WaitForExit(500)) proc.Kill(); } catch { }
+        }
     }
 
     public FileDesk(Window owner) {

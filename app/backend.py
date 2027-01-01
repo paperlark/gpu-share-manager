@@ -584,16 +584,19 @@ def main():
     finally:
         if monitor is not None:
             monitor.stop()
-        preserve = (
+        is_upgrade = (quit_reason == "upgrade")
+        preserve = is_upgrade or (
             quit_reason == "system_shutdown"
             and bool(hosts_store.load_settings().get("auto_resume", False))
         )
         for manager in managers.values():
             if preserve:
                 manager.preserve_on_stop = True
+                if is_upgrade:
+                    manager.preserve_for_upgrade = True
             manager.stop_event.set()
         for manager in managers.values():
-            manager.shutdown(preserve_for_resume=preserve)
+            manager.shutdown(preserve_for_resume=preserve, upgrade=is_upgrade)
         for lock in locks.values():
             lock.close()
 

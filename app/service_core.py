@@ -46,7 +46,7 @@ class ServiceCore:
         self._pump_thread.start()
         self._monitor.start()
 
-    def shutdown(self, preserve_for_resume: bool = False):
+    def shutdown(self, preserve_for_resume: bool = False, *, upgrade: bool = False):
         self._stop.set()
         self._monitor.stop()
         with self._lock:
@@ -57,10 +57,12 @@ class ServiceCore:
         for m in mgrs:
             if preserve_for_resume:
                 m.preserve_on_stop = True
+                if upgrade:
+                    m.preserve_for_upgrade = True
             m.stop_event.set()
         for m in mgrs:
             try:
-                m.shutdown(preserve_for_resume=preserve_for_resume)
+                m.shutdown(preserve_for_resume=preserve_for_resume, upgrade=upgrade)
             except Exception:
                 pass
         for lk in lks:
