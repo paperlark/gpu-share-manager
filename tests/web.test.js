@@ -601,3 +601,23 @@ test('侧边栏显示已导入连接，无授权记录时自动置顶展开并�
   assert.equal(el('leaseList').style.display, '');
   assert.equal(el('linkSection').style.display, '');
 });
+
+test('左下角有更新胶囊可直接点击弹出更新确认，无需绕进设置', async () => {
+  const { ui, state, el, prompts } = page();
+  const opened = [];
+  ui.window = { open: url => opened.push(url) };
+  ui.api = async (_, url) => {
+    assert.equal(url, '/api/update');
+    return {
+      current: '1.1.0', latest: '1.1.1', has_update: true, force: false,
+      message: '新版本可用', release_url: 'https://github.com/paperlark/gpu-share-manager/releases/tag/v1.1.1'
+    };
+  };
+  await ui.checkUpdateAction(false);
+  assert.equal(el('verTag').textContent, '有更新');
+  assert.equal(prompts.length, 0);
+  await el('verTag').onclick();
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0], /v1\.1\.1/);
+  assert.deepEqual(opened, ['https://github.com/paperlark/gpu-share-manager/releases/tag/v1.1.1']);
+});

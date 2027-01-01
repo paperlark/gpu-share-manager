@@ -202,7 +202,7 @@ public class Desk {
     int spotlightTicks;
     string adjusting="", gpuAdjusting="", backingUp="";
     bool filtering,filteringLinks,changing,rebuildingTargets,updateForced,updateDownloading,autoUpdateTriggered,tourShowingDemo;
-    bool autoResumeEnabled,sessionEnding,quitSent,borrowerTailscaleOk,borrowerBootLoaded;
+    bool autoResumeEnabled,sessionEnding,quitSent,borrowerTailscaleOk,borrowerBootLoaded,userSwitchedTab,borrowerAutoLanded;
     string selectedImportedAlias="";
     List<ImportedLinkRow> importedLinks=new List<ImportedLinkRow>();
     string updateStatusText="v"+AppPaths.AppVersion+" · 检查更新";
@@ -357,8 +357,10 @@ public class Desk {
     void UpdateVersionBadge(){
         var dot=E<System.Windows.Shapes.Ellipse>("UpdateDot");
         var ver=Txt("VersionTag");
+        var verBtn=Btn("VersionBtn");
         var btn=Btn("SettingsBtn");
         bool hasUpd=latestUpdate!=null&&latestUpdate.ContainsKey("has_update")&&Convert.ToBoolean(latestUpdate["has_update"]);
+        string lat=hasUpd&&latestUpdate.ContainsKey("latest")?Convert.ToString(latestUpdate["latest"]):"";
         if(dot!=null){
             dot.Visibility=hasUpd?Visibility.Visible:Visibility.Collapsed;
             dot.Fill=Appearance.Paint(updateForced?"Danger":"Link");
@@ -366,13 +368,30 @@ public class Desk {
         if(ver!=null){
             if(updateDownloading){
                 ver.Text="下载中…";
+                ver.FontWeight=FontWeights.SemiBold;
                 ver.Foreground=Appearance.Paint("Link");
             }else if(hasUpd){
                 ver.Text=updateForced?"需更新":"有更新";
+                ver.FontWeight=FontWeights.SemiBold;
                 ver.Foreground=Appearance.Paint(updateForced?"Danger":"Link");
             }else{
                 ver.Text="v"+AppPaths.AppVersion;
+                ver.FontWeight=FontWeights.Normal;
                 ver.Foreground=Appearance.Paint("Muted");
+            }
+        }
+        if(verBtn!=null){
+            verBtn.IsEnabled=!updateDownloading;
+            if(hasUpd&&!updateDownloading){
+                verBtn.Background=Appearance.Paint(updateForced?"DangerBg":"Tint");
+                verBtn.BorderBrush=Appearance.Paint(updateForced?"DangerEdge":"SelectedEdge");
+                verBtn.Padding=new Thickness(8,0,8,0);
+                verBtn.ToolTip="发现新版本"+(string.IsNullOrEmpty(lat)?"":(" v"+lat))+"，点击直接打开更新弹窗";
+            }else{
+                verBtn.Background=Brushes.Transparent;
+                verBtn.BorderBrush=Brushes.Transparent;
+                verBtn.Padding=new Thickness(6,0,6,0);
+                verBtn.ToolTip=updateDownloading?"正在下载更新安装包，请稍候…":("当前版本 v"+AppPaths.AppVersion+"，点击检查更新");
             }
         }
         if(btn!=null){
@@ -564,7 +583,15 @@ public class Desk {
 
         var updRow=new DockPanel();
         var updBtn=new Button{Content="检查更新",Style=btnStyle,Height=30,Padding=new Thickness(12,0,12,0),FontSize=12.5,VerticalAlignment=VerticalAlignment.Center};
-        updBtn.Click+=(s,e)=>CheckUpdateManual();
+        updBtn.Click+=(s,e)=>{
+            bool hasKnown=latestUpdate!=null&&latestUpdate.ContainsKey("has_update")&&Convert.ToBoolean(latestUpdate["has_update"]);
+            if(hasKnown&&!updateDownloading){
+                dialog.Close();
+                w.Dispatcher.BeginInvoke(new Action(()=>CheckUpdateManual()));
+            }else{
+                CheckUpdateManual();
+            }
+        };
         DockPanel.SetDock(updBtn,Dock.Right);
         updRow.Children.Add(updBtn);
         var updText=new StackPanel{VerticalAlignment=VerticalAlignment.Center};
@@ -675,15 +702,26 @@ public class Desk {
             ()=>{E<RadioButton>("BorrowerTab").IsChecked=true;Page();},
             OpenTutorial
         );
-        foreach(string id in new[]{"AuthTab","FileTab","MonitorTab","HostsTab","BorrowerTab","GuideTab"})E<RadioButton>(id).Checked+=(s,e)=>Page();
+        foreach(string id in new[]{"AuthTab","FileTab","MonitorTab","HostsTab","BorrowerTab","GuideTab"}){
+            E<RadioButton>(id).Checked+=(s,e)=>Page();
+            E<RadioButton>(id).Click+=(s,e)=>{userSwitchedTab=true;};
+        }
         w.IsVisibleChanged+=(s,e)=>{if(monitor!=null)monitor.SetVisible(w.IsVisible);};
         Btn("Create").IsEnabled=false;
+        ToolTipService.SetShowOnDisabled(Btn("Create"),true);
         UpdateVersionBadge();
         E<CheckBox>("Forever").Click+=(s,e)=>Enable();
-        On("GoHosts",()=>{E<RadioButton>("HostsTab").IsChecked=true;Page();});
-        On("GoBorrower",()=>{E<RadioButton>("BorrowerTab").IsChecked=true;Page();});
-        On("GoGuide",()=>OpenTutorial(hosts.Count==0?"provider":"provider"));
+        On("GoHosts",()=>{userSwitchedTab=true;E<RadioButton>("HostsTab").IsChecked=true;Page();});
+        On("GoBorrower",()=>{userSwitchedTab=true;E<RadioButton>("BorrowerTab").IsChecked=true;Page();});
+        On("GoGuide",()=>{userSwitchedTab=true;OpenTutorial(hosts.Count==0?"provider":"provider");});
         On("SettingsBtn",OpenSettingsDialog);
+        On("VersionBtn",CheckUpdateManual);
+        Txt("HostSummary").MouseLeftButtonUp+=(s,e)=>{
+            if(editing)return;
+            userSwitchedTab=true;
+            if(hosts.Count==0&&importedLinks.Count>0){E<RadioButton>("BorrowerTab").IsChecked=true;Page();}
+            else{E<RadioButton>("HostsTab").IsChecked=true;Page();}
+        };
         On("OpenShareGuide",()=>{if(onboarding!=null)onboarding.OpenAt("tailscale_share",0,true);});
         On("Adjust",OpenAdjust);
         On("AdjustGpus",OpenGpuAdjust);
@@ -748,9 +786,18 @@ public class Desk {
                 if(selected!=null){
                     filteringLinks=true;
                     try{E<ListBox>("ImportedLinks").SelectedItem=null;}finally{filteringLinks=false;}
-                    if(Radio("BorrowerTab")){E<RadioButton>("AuthTab").IsChecked=true;Page();}
+                    if(!Radio("AuthTab")&&!Radio("FileTab")){userSwitchedTab=true;E<RadioButton>("AuthTab").IsChecked=true;Page();}
                 }
                 Details();
+            }
+        };
+        E<ListBox>("Records").PreviewMouseLeftButtonUp+=(s,e)=>{
+            if(editing)return;
+            var lbi=FindVisualParent<ListBoxItem>(e.OriginalSource as DependencyObject);
+            if(lbi!=null&&lbi.DataContext is Row){
+                filteringLinks=true;
+                try{E<ListBox>("ImportedLinks").SelectedItem=null;}finally{filteringLinks=false;}
+                if(!Radio("AuthTab")&&!Radio("FileTab")){userSwitchedTab=true;E<RadioButton>("AuthTab").IsChecked=true;Page();}
             }
         };
         var linkList=E<ListBox>("ImportedLinks");
@@ -999,7 +1046,7 @@ public class Desk {
         if(!string.IsNullOrEmpty(url)){
             if(Appearance.Prompt(w,title,body.ToString(),"下载并安装更新",force)){
                 if(rows.Count(r=>r.Live)>0){
-                    Alert("当前有生效中的授权，为避免中断对方任务，请先在「授权详情」中结束所有活跃授权，再点击左下角「设置 → 版本更新」立即升级。");
+                    Alert("当前有生效中的授权，为避免中断对方任务，请先在「授权详情」中结束所有活跃授权，再点击左下角「有更新」或「设置 → 版本更新」立即升级。");
                     return;
                 }
                 updateDownloading=true;
@@ -1662,6 +1709,11 @@ public class Desk {
         Availability();
         Filter();
         UpdateTrayAndIdleStatus(false);
+        if(!borrowerAutoLanded&&!userSwitchedTab&&!editing&&hosts.Count==0&&rows.Count==0&&importedLinks.Count>0&&Radio("AuthTab")){
+            borrowerAutoLanded=true;
+            E<RadioButton>("BorrowerTab").IsChecked=true;
+            Page();
+        }
     }
 
     void FilterImportedLinks(string query){
@@ -1709,7 +1761,12 @@ public class Desk {
         Show("NoRecords",view.Count==0);
         Txt("NoRecords").Text=rows.Count==0?"暂无授权记录":rows.All(r=>r.Archived)&&all?"过往目录可在“历史”中查看":"没有匹配的记录";
         FilterImportedLinks(query);
-        Btn("Create").IsEnabled=!busy&&!exiting&&available.Count>0&&!updateForced;
+        var createBtn=Btn("Create");
+        createBtn.IsEnabled=!busy&&!exiting&&available.Count>0&&!updateForced;
+        createBtn.ToolTip=updateForced?"请先点击左下角「需更新」升级到最新版本后再新建授权":
+            hosts.Count==0?"尚未配置 GPU 主机，请先在「主机管理」扫描并添加服务器":
+            available.Count==0?"所有已配置主机正被其他管理器实例占用，释放后自动可用":
+            "为自用或他人开通新的 GPU 临时授权";
         if(!editing){selected=list.SelectedItem as Row;Details();}
     }
     void Details(){
@@ -1726,6 +1783,7 @@ public class Desk {
             bool showOnboarding=hosts.Count==0&&rows.Count==0;
             Show("GoHosts",showOnboarding);
             Show("GoBorrower",showOnboarding);
+            Btn("GoBorrower").Content=importedLinks.Count>0?("查看已导入连接 ("+importedLinks.Count+")"):"我是借用人 · 我要连卡";
             return;
         }
         Txt("Avatar").Text=StringInfo.GetNextTextElement(r.Who);
@@ -1913,7 +1971,7 @@ public class Desk {
                 UpdateVersionBadge();
                 Filter();
                 if(manual||isForce)ShowUpdateDialog(m);
-                else Status("发现新版本 v"+lat+"，点击左下角「设置」可查看更新并保留 data\\ 覆盖升级。");
+                else Status("发现新版本 v"+lat+"，直接点击左下角「有更新」即可一键升级（保留 data\\）。");
             }else{
                 latestUpdate=null;updateForced=false;
                 updateStatusText="v"+AppPaths.AppVersion+" · 已是最新";

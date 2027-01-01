@@ -29,7 +29,7 @@
       </StackPanel>
       <StackPanel>
        <TextBlock Text="第 1 步 · 粘贴连接码一键导入" FontSize="15.5" FontWeight="SemiBold"/>
-       <TextBlock Style="{StaticResource soft}" FontSize="12" Margin="0,3,0,0" Text="复制机主微信 / QQ 消息后点右上角「从剪贴板一键导入」，自动解密校验并配好原生 SSH。"/>
+       <TextBlock Style="{StaticResource soft}" FontSize="12" Margin="0,3,12,0" TextWrapping="Wrap" Text="复制机主微信 / QQ 消息后点右上角「从剪贴板一键导入」，自动解密校验并配好原生 SSH。"/>
       </StackPanel>
      </DockPanel>
 
