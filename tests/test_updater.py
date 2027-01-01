@@ -231,6 +231,24 @@ class UpdaterTests(LocalCase):
                 s.shutdown()
                 s.server_close()
 
+    def test_custom_mirror_respects_allow_mirrors(self):
+        url = "https://github.com/example/repo/releases/download/v1/asset.exe"
+        mirror = "https://mirror.example/"
+        with patch.dict(os.environ, GPU_SHARE_MIRROR=mirror):
+            self.assertEqual(updater.build_candidate_urls(url, allow_mirrors=False), [(url, "")])
+            self.assertEqual(updater.build_candidate_urls(url)[0], (mirror + url, mirror))
+
+    @patch.object(platform_compat, "IS_WINDOWS", True)
+    def test_desktop_installer_requires_checksum_before_download(self):
+        info = updater.evaluate_manifest({
+            "latest": "1.2.0",
+            "platforms": {"windows": {"url": "https://github.com/example/setup.exe"}},
+        })
+        with patch.object(updater, "download_verified_file") as download:
+            with self.assertRaisesRegex(ValueError, "SHA256"):
+                updater.download_installer(info["installer_url"], info["installer_name"], info["installer_sha256"])
+            download.assert_not_called()
+
     def test_fetch_manifest_direct_first_then_valid_mirror_skipping_html(self):
         good_manifest = json.dumps({"latest": "1.2.0", "force": False})
         srv_direct, base_direct, _ = _start_test_server({
@@ -407,6 +425,27 @@ class UpdaterTests(LocalCase):
             "gpu-lease-cccc3333dddd4444": {"state": "已撤销"},
         }, ensure_ascii=False), encoding="utf-8")
         with patch.object(cli.daemon_mod, "daemon_request", side_effect=RuntimeError("offline")):
+            self.assertEqual(cli._count_active_leases(), 1)
+
+    def test_count_active_leases_includes_hosts_held_by_desktop(self):
+        self.add_manager()
+        self.mgr.update("gpu-lease-aaaa1111bbbb2222", state="使用中", created=1)
+        self.mgr.update("gpu-lease-cccc3333dddd4444", state="已撤销", created=2)
+        state = {"rows": [], "hosts": [{"id": "lab", "available": False}]}
+        with patch.object(cli.daemon_mod, "daemon_request", return_value=state):
+            self.assertEqual(cli._count_active_leases(), 1)
+            # 后台接管后以实时状态为准，不再重复统计该主机的历史。
+            state["hosts"][0]["available"] = True
+            state["rows"] = [{"target": "lab", "state": "使用中"}]
+            self.assertEqual(cli._count_active_leases(), 1)
+
+    def test_unreadable_history_does_not_hide_live_daemon_leases(self):
+        hdir = self.root / "data" / "hosts" / "other"
+        hdir.mkdir(parents=True)
+        (hdir / "history.json").write_text("{", encoding="utf-8")
+        state = {"rows": [{"target": "lab", "state": "使用中"}],
+                 "hosts": [{"id": "lab", "available": True}, {"id": "other", "available": False}]}
+        with patch.object(cli.daemon_mod, "daemon_request", return_value=state):
             self.assertEqual(cli._count_active_leases(), 1)
 
 

@@ -755,20 +755,23 @@ def cmd_check(args):
 def _count_active_leases() -> int:
     try:
         st = daemon_mod.daemon_request("GET", "/api/state", timeout=3.0)
-        rows = st.get("rows") or []
-        return sum(1 for r in rows if (r.get("state") or "") not in CLOSED)
     except Exception:
-        pass
-    count = 0
-    hosts_dir = hosts_store.data_dir() / "hosts"
-    if hosts_dir.is_dir():
-        for hist in hosts_dir.glob("*/history.json"):
-            try:
-                raw = json.loads(hist.read_text(encoding="utf-8-sig"))
-                items = raw.values() if isinstance(raw, dict) else (raw if isinstance(raw, list) else ())
-                count += sum(1 for r in items if isinstance(r, dict) and (r.get("state") or "") not in CLOSED)
-            except Exception:
-                continue
+        st = None
+    if st is None:
+        count = 0
+        histories = (hosts_store.data_dir() / "hosts").glob("*/history.json")
+    else:
+        # 后台只报告自己接管的授权，仅补读其余主机的历史，避免重复计数。
+        count = sum(1 for r in st.get("rows") or [] if r.get("state") not in CLOSED)
+        histories = (hosts_store.host_data_dir(h["id"]) / "history.json"
+                     for h in st.get("hosts", []) if not h["available"])
+    for hist in histories:
+        try:
+            raw = json.loads(hist.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            continue
+        items = raw.values() if isinstance(raw, dict) else (raw if isinstance(raw, list) else ())
+        count += sum(1 for r in items if isinstance(r, dict) and r.get("state") not in CLOSED)
     return count
 
 

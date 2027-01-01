@@ -118,7 +118,7 @@ def build_candidate_urls(
             seen.add(cand_url)
             out.append((cand_url, label))
 
-    if custom and mirrorable:
+    if allow_mirrors and custom and mirrorable:
         add(custom + url, custom)
     add(url, "")
     if allow_mirrors and env_allow and mirrorable:
@@ -603,6 +603,8 @@ def download_installer_detailed(
 ) -> dict:
     if not _is_allowed_url(url, _allow_http=_allow_http):
         raise ValueError("更新下载地址无效（必须为 HTTPS）。")
+    if not str(expected_sha256 or "").strip():
+        raise ValueError("更新清单缺少安装包 SHA256 校验值，已中止自动安装。")
     safe_name = Path(
         filename or ("GPUShareManager-Setup.exe" if platform_compat.IS_WINDOWS else "gpu-share-manager-linux.tar.gz")
     ).name
