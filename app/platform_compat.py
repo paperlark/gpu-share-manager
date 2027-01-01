@@ -11,6 +11,8 @@ import subprocess as sp
 import sys
 import time
 
+from hosts_store import lock_file_nonblocking
+
 IS_WINDOWS = os.name == "nt"
 IS_LINUX = sys.platform.startswith("linux")
 IS_MACOS = sys.platform == "darwin"
@@ -78,17 +80,6 @@ def find_local_sftp_server() -> str:
         if Path(p).is_file():
             return p
     return SFTP_SERVER_CANDIDATES[0]
-
-
-def lock_file_nonblocking(fp) -> None:
-    """Acquire an exclusive non-blocking lock on an open file object."""
-    if IS_WINDOWS:
-        import msvcrt
-        fp.seek(0)
-        msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
-    else:
-        import fcntl
-        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def ensure_private_dir(path: Path) -> None:

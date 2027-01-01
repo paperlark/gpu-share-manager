@@ -37,6 +37,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .pill { flex: 1; padding: 6px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface2); cursor: pointer; font-size: 12.5px; text-align: center; }
 .pill.active { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); font-weight: 600; }
 .lease-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px; padding-right: 2px; }
+.lease-group { flex: none; display: flex; flex-direction: column; gap: inherit; content-visibility: auto; contain-intrinsic-block-size: auto calc(var(--rows) * 64px - 6px); }
 .lease-item { padding: 9px 11px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface2); cursor: pointer; transition: border-color .15s; }
 .lease-item:hover { border-color: var(--accent); }
 .lease-item.selected { border-color: var(--accent); background: var(--accent-soft); }
@@ -119,6 +120,8 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
   .sidebar { max-height: 280px; border-right: none; border-bottom: 1px solid var(--border); }
   .form-grid { grid-template-columns: 1fr; }
 }
+/* 桌面端主栏高度已由窗口限定，更新图表时不必用整张热力图重算外层尺寸。 */
+@media (min-width: 861px) { .content:has(#gpuTrend) { contain: size; } }
 .trend-bar { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin:0 2px 10px; }
 .trend-key, .trend-gpus { display:flex; flex-wrap:wrap; align-items:center; gap:7px; }
 .trend-key { color:var(--muted); font-size:11.5px; font-weight:400; }
@@ -136,6 +139,7 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
 .trend-box svg { display:block; width:100%; cursor:crosshair; touch-action:pan-y; }
 .trend-box svg[data-chart="util"] { height:200px; }
 .trend-box svg[data-chart="mem"] { height:166px; }
+.trend-box .trend-marker { position:absolute; inset:0; height:100%; pointer-events:none; }
 .trend-tip { position:absolute; z-index:8; pointer-events:none; background:var(--tip-bg); border:1px solid var(--tip-border);
   padding:9px 12px; border-radius:9px; box-shadow:0 10px 28px rgba(0,0,0,.28); backdrop-filter:blur(8px);
   font-size:12px; line-height:1.5; min-width:215px; white-space:nowrap; font-variant-numeric:tabular-nums; }
@@ -149,6 +153,7 @@ pre.cli { background: var(--surface2); border: 1px solid var(--border); border-r
 .hour-table, .hour-readout { font-variant-numeric:tabular-nums; }
 .heatmap { display:grid; grid-template-columns:46px repeat(24, minmax(16px,1fr)); gap:3px; min-width:525px; font-size:11px; color:var(--muted); }
 .heatmap span { text-align:center; }
+.heat-day { display:contents; }
 .heatmap i { height:17px; border-radius:3px; background:var(--border); }
 .heatmap i:hover { outline:1px solid currentColor; }
 .hour-readout { margin-top:10px; min-height:18px; }
@@ -520,15 +525,26 @@ function toast(msg, isErr = false) {
   clearTimeout(el._t);
   el._t = setTimeout(() => el.classList.remove('show'), 3600);
 }
+// Only reuse a validator for the exact state we received. A local action can
+// replace S.state between polls, in which case the next GET needs a full body.
+const stateTags = new WeakMap();
 async function api(method, path, body) {
   const opts = { method, headers: { 'X-GPU-Requested': '1', 'Accept': 'application/json' } };
+  const polling = method === 'GET' && path === '/api/state';
+  const tag = polling && stateTags.get(S.state);
+  if (tag) opts.headers['If-None-Match'] = tag;
   if (body !== undefined) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
   const resp = await fetch(path, opts);
+  if (tag && resp.status === 304) return S.state;
   const data = await resp.json().catch(() => ({}));
   if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  if (polling) {
+    const nextTag = resp.headers.get('ETag');
+    if (nextTag) stateTags.set(data, nextTag);
+  }
   return data;
 }
 async function copyText(text, label = '已复制到剪贴板') {
@@ -634,7 +650,13 @@ function renderSidebar() {
   document.getElementById('statusLeft').textContent = `数据目录：${st.data_dir}`;
   const ports = st.hosts.map(h => h.port).join(' / ');
   document.getElementById('statusRight').textContent = `${plat} · ${ports ? 'TCP ' + ports : '未配置主机'}`;
+  renderLeaseList();
+}
 
+let leaseGroups = [];
+function renderLeaseList() {
+  const st = S.state;
+  if (!st) return;
   const q = S.search.trim().toLowerCase();
   const rows = (st.rows || []).filter(r => {
     const isClosed = ['已撤销','已到期','已停止'].includes(r.state);
@@ -648,10 +670,11 @@ function renderSidebar() {
   }
   const el = document.getElementById('leaseList');
   if (!rows.length) {
+    leaseGroups = [];
     el.innerHTML = `<div class="muted" style="padding:12px 4px">暂无授权记录</div>`;
     return;
   }
-  el.innerHTML = rows.map(r => {
+  function card(r) {
     const badgeCls = r.state === '使用中' ? 'badge-ok' : (r.state === '开通中' || r.state === '收回中' ? 'badge-warn' : 'badge-muted');
     const tag = r.gpu_model || r.host_label || '';
     const pClean = String(r.purpose || '').trim();
@@ -666,15 +689,31 @@ function renderSidebar() {
       </div>
       <div class="lease-sub">${esc(subLine)}</div>
     </div>`;
-  }).join('');
-  el.querySelectorAll('.lease-item').forEach(node => {
-    node.onclick = () => {
-      S.selectedUnit = node.dataset.unit;
-      if (S.fileUnit !== S.selectedUnit) { S.fileUnit = S.selectedUnit; clearFilePreview(); }
-      renderSidebar(); switchTab('detail');
-    };
-  });
+  }
+  // 列表保留全部卡片供浏览器查找。分组跳过屏幕外布局，刷新只替换内容有变的组。
+  const groups = [], size = 32;
+  for (let i = 0; i < rows.length; i += size) {
+    const page = rows.slice(i, i + size);
+    groups.push(`<div class="lease-group" style="--rows:${page.length}">${page.map(card).join('')}</div>`);
+  }
+  if (groups.length !== leaseGroups.length || el.children?.length !== groups.length) {
+    el.innerHTML = groups.join('');
+  } else {
+    groups.forEach((html, i) => {
+      if (html !== leaseGroups[i]) el.children[i].outerHTML = html;
+    });
+  }
+  leaseGroups = groups;
 }
+
+document.getElementById('leaseList').onclick = e => {
+  const node = e.target.closest('.lease-item');
+  if (!node) return;
+  S.selectedUnit = node.dataset.unit;
+  if (S.fileUnit !== S.selectedUnit) { S.fileUnit = S.selectedUnit; clearFilePreview(); }
+  renderLeaseList();
+  switchTab('detail');
+};
 
 function syncTabs() {
   document.querySelectorAll('#navTabs .tab').forEach(b => b.classList.toggle('active', b.dataset.tab === S.tab));
@@ -1064,15 +1103,9 @@ const trendColor = id => trendColors[id % trendColors.length];
 const UTIL_H = 160, MEM_H = 126, PLOT_TOP = 10;
 const trendY = (v, mem) => PLOT_TOP + (mem ? MEM_H : UTIL_H) * (1 - Math.max(0,Math.min(100,v))/100);
 const trendMem = g => g.mt > 0 ? g.m / g.mt * 100 : 0;
-const trendMemCeiling = (rows, ids) => {
-  let maxMt = 0;
-  for (const r of rows) for (const g of (r.gpus || [])) if (ids.includes(g.i) && !S.monHidden.has(g.i) && g.mt > maxMt) maxMt = g.mt;
-  return maxMt > 0 ? maxMt / 1024 : 0;
-};
 const trendMemRatio = (g, ceilGiB) => ceilGiB > 0 && g.mt > 0 ? Math.max(0, Math.min(100, (g.m / 1024) / ceilGiB * 100)) : trendMem(g);
 const trendGap = (a,b) => a && (b.gap ?? ((b.start ?? b.t) - a.t > 75));
 const trendDot = (x,y,c) => `<circle cx="${x}" cy="${y}" r="3.5" fill="${c}" stroke="var(--surface)" stroke-width="1.5"/>`;
-const trendIds = rows => [...new Set(rows.flatMap(r => (r.gpus || []).map(g => g.i)))].filter(Number.isInteger).sort((a,b) => a-b);
 const trendShowSpikes = visibleCount => S.monSpikes === null ? visibleCount <= 2 : !!S.monSpikes;
 
 function gapDuration(seconds) {
@@ -1120,7 +1153,35 @@ function trendLayout(rows, width) {
     const r=rows[i], a=rows[i-1];
     offsets.set(r,elapsed ? x(a)+(x(r) ?? (r.t-a.t)*(plot-reserved)/elapsed) : 43+(span?plot*(r.t-first)/span:plot/2));
   }
-  return { first, span, x, folded:elapsed?folded:0 };
+  // 两张图和悬停共用按卡索引。某张卡缺采时保留空位，不跨间隔连线。
+  const series = new Map();
+  rows.forEach((r,i) => {
+    for (const g of r.gpus || []) {
+      if (!Number.isInteger(g.i)) continue;
+      let s = series.get(g.i);
+      if (!s) {
+        s = {cards: new Array(rows.length), n:0, sum:0, peak:0, maxMt:0};
+        series.set(g.i,s);
+      }
+      if (g.mt > s.maxMt) s.maxMt = g.mt;
+      if (s.cards[i]) continue;
+      s.cards[i] = g;
+      s.n += r.n || 1;
+      s.sum += g.sum_u ?? g.u;
+      s.peak = Math.max(s.peak,g.u);
+    }
+  });
+  const ids = [...series.keys()].sort((a,b) => a-b);
+  return { first, span, x, folded:elapsed?folded:0, ids, series };
+}
+
+function trendScale({ids, series}) {
+  let visibleCount = 0, maxMt = 0;
+  for (const id of ids) if (!S.monHidden.has(id)) {
+    visibleCount++;
+    maxMt = Math.max(maxMt, series.get(id).maxMt);
+  }
+  return {visibleCount, showSpikes:trendShowSpikes(visibleCount), ceilGiB:maxMt/1024};
 }
 
 function buildTrendChartInner(history, ids, width, layout, mem, ceilGiB, showSpikes, fillArea) {
@@ -1175,24 +1236,28 @@ function buildTrendChartInner(history, ids, width, layout, mem, ceilGiB, showSpi
     for (const id of ids) {
       if (S.monHidden.has(id)) continue;
       const color = trendColor(id);
-      let pts = [];
+      const {cards} = layout.series.get(id);
+      let pts = [], firstX, lastX, lastY;
       function flush() {
-        if (pts.length===1) svg += trendDot(...pts[0],color);
+        if (pts.length===1) svg += trendDot(firstX,lastY,color);
         if (pts.length>1) {
           if (useFill) {
-            const d = `M${pts[0][0]},${bottom} ` + pts.map(p => `L${p[0]},${p[1]}`).join(' ') + ` L${pts[pts.length-1][0]},${bottom} Z`;
+            const d = `M${firstX},${bottom} L${pts.join(' L')} L${lastX},${bottom} Z`;
             svg += `<path d="${d}" fill="url(#tg-${mem?'m':'u'}-${id})" pointer-events="none"/>`;
           }
-          svg += `<polyline points="${pts.map(p=>p.join(',')).join(' ')}" fill="none" stroke="${color}" stroke-width="${stroke}" opacity="${opacity}" stroke-linejoin="round" stroke-linecap="round"/>`;
+          svg += `<polyline points="${pts.join(' ')}" fill="none" stroke="${color}" stroke-width="${stroke}" opacity="${opacity}" stroke-linejoin="round" stroke-linecap="round"/>`;
         }
-        pts = [];
+        pts.length = 0;
       }
       history.forEach((r,i) => {
-        const g = (r.gpus || []).find(g => g.i===id);
+        const g = cards[i];
         if (!g || trendGap(history[i-1],r) || (mem && !g.mt)) flush();
         if (g && (!mem || g.mt)) {
           const val = mem ? trendMemRatio(g, ceilGiB) : (g[metric] ?? g.u);
-          pts.push([x(r).toFixed(2), trendY(val,mem).toFixed(2)]);
+          lastX = layout.coords[i];
+          lastY = trendY(val,mem).toFixed(2);
+          if (!pts.length) firstX = lastX;
+          pts.push(lastX + ',' + lastY);
         }
       });
       flush();
@@ -1201,26 +1266,17 @@ function buildTrendChartInner(history, ids, width, layout, mem, ceilGiB, showSpi
   return svg;
 }
 
-function buildTrendSvg(history, width = 820) {
+function buildTrendSvg(history, width = 820, layout) {
   if (!history?.length) return '<div class="card"><div class="muted">当前时间范围内暂无采样记录。</div></div>';
-  const ids = trendIds(history);
+  layout ??= trendLayout(history,width);
+  const { first, span, folded, ids, series } = layout;
+  layout.coords = history.map(r => layout.x(r).toFixed(2));
   if (ids.every(id => S.monHidden.has(id))) S.monHidden.clear();
-  const visibleCount = ids.filter(id => !S.monHidden.has(id)).length;
-  const showSpikes = trendShowSpikes(visibleCount);
+  const {visibleCount, showSpikes, ceilGiB} = trendScale(layout);
   const fillArea = visibleCount <= 2;
-  const layout = trendLayout(history,width);
-  const { first, span, folded } = layout;
-  const ceilGiB = trendMemCeiling(history, ids);
   const grouped = history.some(r => r.n > 1 || (r.start && r.start !== r.t));
   const chips = ids.map(id => {
-    let n=0, sum=0, peak=0;
-    for (const r of history) {
-      const card = (r.gpus || []).find(g => g.i === id);
-      if (!card) continue;
-      n += r.n || 1;
-      sum += card.sum_u ?? card.u;
-      peak = Math.max(peak,card.u);
-    }
+    const {n, sum, peak} = series.get(id);
     const stats = ids.length<=4 && n>0 ? `　均值 ${(sum/n).toFixed(1)}% · 峰值 ${peak}%` : '';
     return `<button data-gpu="${id}" aria-pressed="${!S.monHidden.has(id)}" ${ids.length===1?'disabled':''}>
       <i class="trend-dot" style="background:${trendColor(id)}"></i><strong>GPU ${id}</strong><span class="muted">${stats}</span></button>`;
@@ -1242,8 +1298,9 @@ function buildTrendSvg(history, width = 820) {
       </div>
       <div class="trend-box">
         <svg data-chart="util" viewBox="0 0 ${width} 200" preserveAspectRatio="none" role="img" aria-label="算力利用率历史趋势">
-          ${utilSvg}<g class="trend-marker" pointer-events="none"></g>
+          ${utilSvg}
         </svg>
+        <svg class="trend-marker" viewBox="0 0 ${width} 200" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div class="trend-tip" hidden></div>
       </div>
     </div>
@@ -1254,8 +1311,9 @@ function buildTrendSvg(history, width = 820) {
       </div>
       <div class="trend-box">
         <svg data-chart="mem" viewBox="0 0 ${width} 166" preserveAspectRatio="none" role="img" aria-label="显存占用历史趋势">
-          ${memSvg}<g class="trend-marker" pointer-events="none"></g>
+          ${memSvg}
         </svg>
+        <svg class="trend-marker" viewBox="0 0 ${width} 166" preserveAspectRatio="none" aria-hidden="true"></svg>
         <div class="trend-tip" hidden></div>
       </div>
     </div>
@@ -1264,13 +1322,14 @@ function buildTrendSvg(history, width = 820) {
 
 function trendHit(rows,width,px,layout=trendLayout(rows,width),mode='util') {
   const {x} = layout;
-  const ids = trendIds(rows);
-  const visibleCount = ids.filter(id => !S.monHidden.has(id)).length;
-  const showSpikes = trendShowSpikes(visibleCount);
-  const ceilGiB = trendMemCeiling(rows, ids);
+  const {showSpikes, ceilGiB} = trendScale(layout);
   const fromMem = mode === 'mem';
-  let i = rows.findIndex(r => x(r)>=px);
-  if (i<0) i=rows.length-1;
+  let i = 0, endIndex = rows.length - 1;
+  while (i < endIndex) {
+    const mid = Math.floor((i + endIndex) / 2);
+    if (x(rows[mid]) < px) i = mid + 1;
+    else endIndex = mid;
+  }
   const a=rows[i-1], b=rows[i];
   const hit = a && px-x(a)<x(b)-px ? a : b;
   const gap = trendGap(a,b) && Math.abs(x(hit)-px)>5;
@@ -1285,7 +1344,7 @@ function trendHit(rows,width,px,layout=trendLayout(rows,width),mode='util') {
   if (gap) {
     html += `<div class="tp-sub">无采样 · ${gapDuration(end-start)} · ${a.start||b.start?'相邻窗口峰值':'中断前 → 恢复后'}</div><div class="tp-sep"></div>`;
     for (const g of (a.gpus || [])) {
-      const next=(b.gpus || []).find(k=>k.i===g.i);
+      const next=layout.series.get(g.i)?.cards[i];
       if (!next || !Number.isInteger(g.i) || S.monHidden.has(g.i)) continue;
       const delta = fromMem && g.mt>0 && next.mt>0
         ? `${(g.m/1024).toFixed(1)} GiB → ${(next.m/1024).toFixed(1)} GiB`
@@ -1295,6 +1354,7 @@ function trendHit(rows,width,px,layout=trendLayout(rows,width),mode='util') {
     return {at, marker: utilMarker + memMarker, utilMarker, memMarker, html, left:x(a), right:x(b)};
   }
   const grouped = hit.start && hit.start !== hit.t;
+  const single = hit.gpus?.filter(g => !S.monHidden.has(g.i)).length === 1;
   if (grouped) html += `<div class="tp-sub">窗口峰值 · 30 分钟滚动均值</div>`;
   html += `<div class="tp-sep"></div>`;
   for (const g of (hit.gpus || [])) {
@@ -1313,7 +1373,7 @@ function trendHit(rows,width,px,layout=trendLayout(rows,width),mode='util') {
       ? [`算力 ${Number(g.u)}%`, `均值 ${mean}%`]
       : [`均值 ${mean}%`, hasMem ? `${memGib} (${memPct})` : ''].filter(Boolean);
     html += `<div class="tp-row"><span class="tp-sq" style="background:${c}"></span><b>GPU ${g.i}</b>${main}<span class="tp-meta">${subParts.join(' · ')}</span></div>`;
-    if (g.peak_t && hit.gpus.filter(k=>!S.monHidden.has(k.i)).length===1) {
+    if (g.peak_t && single) {
       html += `<div class="tp-sep"></div><div class="tp-sub">算力峰值 ${fmtTime(g.peak_t).slice(11)} · 显存峰值 ${fmtTime(g.mem_t).slice(11)}</div>`;
     }
     count++;
@@ -1322,83 +1382,129 @@ function trendHit(rows,width,px,layout=trendLayout(rows,width),mode='util') {
   return {at, marker: utilMarker + memMarker, utilMarker, memMarker, html};
 }
 
-function hourReport(hours) {
-  if (!hours?.length) return '';
+const hourViews = new WeakMap();
+let lastHourStats = new Map();
+const hourHint = '每格为一小时平均值，移动鼠标查看详情。';
+function hourReport(hours, report) {
+  if (!hours?.length) {
+    lastHourStats.clear();
+    if (report) { report.innerHTML = ''; hourViews.delete(report); }
+    return '';
+  }
   const days = S.monWindow > 604800 ? 30 : 7;
   const data = new Map();
   for (const row of hours) {
-    const cards = row.gpus.filter(g => !S.monHidden.has(g.i));
-    const sum = key => cards.reduce((n,g) => n+Number(g[key]),0);
-    const n=sum('n');
+    let n=0, total=0, idle=0, peak=-Infinity, mem=-Infinity;
+    for (const g of row.gpus) {
+      if (S.monHidden.size && S.monHidden.has(g.i)) continue;
+      n += Number(g.n);
+      total += Number(g.total);
+      idle += Number(g.idle);
+      peak = Math.max(peak,g.peak);
+      mem = Math.max(mem,g.mem);
+    }
     if (!n) continue;
-    const avg = sum('total')/n;
+    // 刷新和显卡筛选都重新统计，仅复用五项数值均未变化的显示文本。
+    const last = lastHourStats.get(row.stamp);
+    if (last && last.n===n && last.total===total && last.idleCount===idle && last.peak===peak && last.memMiB===mem) {
+      data.set(row.stamp,last);
+      continue;
+    }
+    const avg = total/n;
     data.set(row.stamp,{
-      avg:avg.toFixed(1), peak:Math.max(...cards.map(g=>g.peak)), idle:(100*sum('idle')/n).toFixed(1),
-      mem:(Math.max(...cards.map(g=>g.mem))/1024).toFixed(1), n,
+      total, idleCount:idle, memMiB:mem,
+      avg:avg.toFixed(1), peak, idle:(100*idle/n).toFixed(1),
+      mem:(mem/1024).toFixed(1), n,
       color:`hsl(${214-60*avg/100},54%,${37+25*avg/100}%)`
     });
   }
+  lastHourStats = data;
   const now = new Date();
   const pad = i => String(i).padStart(2,'0');
-  let grid = '<span></span>';
-  for (let h=0;h<24;h++) grid += `<span>${pad(h)}</span>`;
+  const labels = Array.from({length:24}, (_, i) => pad(i)), dayRows = [];
   for (let i=days-1;i>=0;i--) {
     const date = new Date(now);
     date.setDate(now.getDate()-i);
     const day = fmtTime(date.getTime()/1000).slice(0,10);
-    grid += `<span>${day.slice(5)}</span>`;
+    let cells = `<span>${day.slice(5)}</span>`;
     for (let h=0;h<24;h++) {
-      const key = day+' '+pad(h), r = data.get(key);
+      const key = day+' '+labels[h], r = data.get(key);
       const detail = r ? `平均 ${r.avg}%　峰值 ${r.peak}%　空闲 ${r.idle}%　单卡最高显存 ${r.mem} GiB　${r.n} 个卡样本` : '无采样';
-      grid += `<i data-info="${key} 时　${detail}" style="${r?'background:'+r.color:''}"></i>`;
+      cells += `<i data-info="${key} 时　${detail}" style="${r?'background:'+r.color:''}"></i>`;
     }
+    dayRows.push(cells);
   }
-  let table = '';
+  const tableRows = [];
   for (let i=0;i<24;i++) {
     const key = fmtTime(now.getTime()/1000-3600*i).slice(0,13), r = data.get(key);
-    if (r) table += `<tr><td>${key.slice(5)}:00</td><td>${r.avg}%<span class="hour-bar"><i style="width:${r.avg}%;background:${r.color}"></i></span></td>
-      <td>${r.peak}%</td><td>${r.idle}%</td><td>${r.mem} GiB</td><td>${r.n}</td></tr>`;
+    if (r) tableRows.push(`<tr><td>${key.slice(5)}:00</td><td>${r.avg}%<span class="hour-bar"><i style="width:${r.avg}%;background:${r.color}"></i></span></td>
+      <td>${r.peak}%</td><td>${r.idle}%</td><td>${r.mem} GiB</td><td>${r.n}</td></tr>`);
   }
-  return `<div class="card"><div class="card-title">近 ${days} 天算力热力图<span class="muted">低　<i class="heat-scale"></i>　高　灰色表示无采样</span></div>
+  if (!tableRows.length) tableRows.push('<tr><td colspan="6">最近 24 小时内没有采样。</td></tr>');
+  // 新读数通常只影响最后一天，保留其他日期节点和横向滚动位置。
+  const previous = report && hourViews.get(report);
+  if (report) hourViews.set(report, {dayRows, tableRows});
+  if (previous?.dayRows.length === days && report.children?.length) {
+    const nodes = report.querySelectorAll('.heat-day');
+    dayRows.forEach((cells, i) => {
+      if (cells !== previous.dayRows[i]) nodes[i].innerHTML = cells;
+    });
+    // 读数可能来自刚被替换的格子，刷新后恢复提示。
+    const readout = report.querySelector('.hour-readout');
+    if (readout.textContent !== hourHint) readout.textContent = hourHint;
+    const body = report.querySelector('tbody');
+    if (tableRows.length !== previous.tableRows.length) body.innerHTML = tableRows.join('');
+    else tableRows.forEach((row, i) => {
+      if (row !== previous.tableRows[i]) body.rows[i].outerHTML = row;
+    });
+    return;
+  }
+  const grid = '<span></span>' + labels.map(h => `<span>${h}</span>`).join('') +
+    dayRows.map(cells => `<div class="heat-day">${cells}</div>`).join('');
+  const html = `<div class="card"><div class="card-title">近 ${days} 天算力热力图<span class="muted">低　<i class="heat-scale"></i>　高　灰色表示无采样</span></div>
     <div style="overflow:auto"><div class="heatmap">${grid}</div></div>
-    <div class="hour-readout muted">每格为一小时平均值，移动鼠标查看详情。</div></div>
+    <div class="hour-readout muted">${hourHint}</div></div>
     <div class="card"><div class="card-title">近 24 小时统计<span class="muted">算力低于 5% 计为空闲</span></div>
     <div style="overflow:auto"><table class="tbl hour-table"><thead><tr><th>时段</th><th>平均算力</th><th>峰值</th><th>空闲</th><th>单卡显存峰值</th><th>卡样本</th></tr></thead>
-    <tbody>${table || '<tr><td colspan="6">最近 24 小时内没有采样。</td></tr>'}</tbody></table></div></div>`;
+    <tbody>${tableRows.join('')}</tbody></table></div></div>`;
+  if (report) report.innerHTML = html;
+  return html;
 }
 
 let trendObserver;
-function bindTrend(history) {
+function bindTrend(history, previousWidth) {
   if (trendObserver) trendObserver.disconnect();
   const report = document.getElementById('gpuHours');
   if (report) report.onpointerover = e => {
     if (e.target.dataset.info) report.querySelector('.hour-readout').textContent = e.target.dataset.info;
   };
   const root = document.getElementById('gpuTrend');
-  if (!root?.clientWidth || !history?.length) return;
+  if (!root) return;
   let width = 0;
-  function draw() {
-    width = root.clientWidth;
-    root.innerHTML = buildTrendSvg(history,width);
-    const layout=trendLayout(history,width), fold=root.querySelector('button[data-fold]'), spikesBtn=root.querySelector('button[data-spikes]');
+  function draw(measuredWidth) {
+    width = measuredWidth || root.clientWidth;
+    const layout = history?.length ? trendLayout(history,width || 820) : null;
+    root.innerHTML = buildTrendSvg(history,width || 820,layout);
+    if (!layout || !width) return;
+    const fold=root.querySelector('button[data-fold]'), spikesBtn=root.querySelector('button[data-spikes]');
     if (fold) fold.onclick=()=>{ S.monFold=!S.monFold; S.monPointer=null; draw(); };
     if (spikesBtn) spikesBtn.onclick=()=>{
-      const vis = trendIds(history).filter(id => !S.monHidden.has(id)).length;
-      S.monSpikes = !trendShowSpikes(vis);
+      S.monSpikes = !trendScale(layout).showSpikes;
       S.monPointer = null;
       draw();
     };
     const cards = [...root.querySelectorAll('.trend-card')];
     const utilSvg = root.querySelector('svg[data-chart="util"]');
     const memSvg = root.querySelector('svg[data-chart="mem"]');
-    const utilMarker = utilSvg?.querySelector('.trend-marker');
-    const memMarker = memSvg?.querySelector('.trend-marker');
+    // 悬停只更新独立的标记层，避免触发整条折线的 SVG 布局。
+    const utilMarker = utilSvg?.parentElement.querySelector('.trend-marker');
+    const memMarker = memSvg?.parentElement.querySelector('.trend-marker');
     const tips = [...root.querySelectorAll('.trend-tip')];
     root.querySelectorAll('button[data-gpu]').forEach(btn => btn.onclick = () => {
       const id = Number(btn.dataset.gpu);
       if (!S.monHidden.delete(id)) S.monHidden.add(id);
       draw();
-      report.innerHTML = hourReport(S.monData.hours);
+      hourReport(S.monData.hours,report);
     });
     function hide() {
       S.monPointer = null;
@@ -1438,8 +1544,9 @@ function bindTrend(history) {
     bindChart(utilSvg, 'util');
     bindChart(memSvg, 'mem');
   }
-  draw();
-  if (typeof ResizeObserver !== 'undefined') {
+  draw(previousWidth);
+  if (report) hourReport(S.monData.hours,report);
+  if (history?.length && typeof ResizeObserver !== 'undefined') {
     trendObserver = new ResizeObserver(() => { if (root.clientWidth && root.clientWidth!==width) draw(); });
     trendObserver.observe(root);
   }
@@ -1489,24 +1596,33 @@ function renderMonitor() {
     }).join('');
     body += `<div class="card"><div class="card-title"><span>实时状态</span><span class="muted">采样时间：${fmtTime(d.live_time)}</span></div><div class="gpu-grid">${cards || '<div class="muted">无显卡数据</div>'}</div></div>`;
   }
+  let details = '';
   if (d) {
     body += `<div class="trend-bar">
       <strong style="font-size:15px">历史负载趋势</strong>
       <select id="mRange" class="btn btn-sm">${[[900,'15 分钟'],[3600,'1 小时'],[86400,'24 小时'],[604800,'7 天'],[2592000,'30 天']].map(([v,s]) =>
         `<option value="${v}" ${v===S.monWindow?'selected':''}>${s}</option>`).join('')}</select>
-    </div>
-    <div id="gpuTrend">${buildTrendSvg(d.history)}</div><div id="gpuHours">${hourReport(d.hours)}</div>`;
+    </div>`;
     if ((d.procs || []).length) {
-      body += `<div class="card"><div class="card-title"><span>显存占用进程</span></div>
+      details += `<div class="card"><div class="card-title"><span>显存占用进程</span></div>
         <table class="tbl"><thead><tr><th>GPU</th><th>PID</th><th>用户</th><th>进程</th><th>启动 / 运行时长</th><th>显存</th></tr></thead>
         <tbody>${d.procs.map(p => `<tr><td>GPU ${p.gpu}</td><td>${esc(p.pid)}</td><td>${esc(p.user)}</td><td>${esc(p.name)}</td><td class="muted">${esc(fmtProcTime(p))}</td><td>${p.mem} MiB</td></tr>`).join('')}</tbody></table></div>`;
     }
     if ((d.spaces || []).length) {
-      body += `<div class="card"><div class="card-title"><span>授权目录可用空间</span></div><div class="kv-grid">${d.spaces.map(s => `<div class="kv"><div class="kv-k">${esc(s.mount)}</div><div class="kv-v">可用 ${s.avail_gib} / ${s.total_gib} GiB (已用 ${s.used_pct}%)</div></div>`).join('')}</div></div>`;
+      details += `<div class="card"><div class="card-title"><span>授权目录可用空间</span></div><div class="kv-grid">${d.spaces.map(s => `<div class="kv"><div class="kv-k">${esc(s.mount)}</div><div class="kv-v">可用 ${s.avail_gib} / ${s.total_gib} GiB (已用 ${s.used_pct}%)</div></div>`).join('')}</div></div>`;
     }
   }
-  c.innerHTML = body;
-  if (d) bindTrend(d.history);
+  // 复用已有容器时先读宽度再写 DOM，后续尺寸变化由 ResizeObserver 处理。
+  const previousWidth = d && typeof ResizeObserver !== 'undefined' && document.getElementById('gpuTrend')?.clientWidth;
+  if (!d) c.innerHTML = body;
+  else if (c.querySelector('#monitorHead')) {
+    document.getElementById('monitorHead').innerHTML = body;
+    document.getElementById('monitorDetails').innerHTML = details;
+  } else {
+    c.innerHTML = `<div id="monitorHead">${body}</div><div id="gpuTrend"></div>
+      <div id="gpuHours"></div><div id="monitorDetails">${details}</div>`;
+  }
+  if (d) bindTrend(d.history,previousWidth);
   const range = document.getElementById('mRange');
   if (range) range.onchange = async () => {
     S.monWindow = Number(range.value);
@@ -2133,9 +2249,9 @@ document.querySelectorAll('#navTabs .tab').forEach(b => b.onclick = () => switch
 document.querySelectorAll('.sidebar .pill').forEach(p => p.onclick = () => {
   S.filter = p.dataset.filter;
   document.querySelectorAll('.sidebar .pill').forEach(x => x.classList.toggle('active', x === p));
-  renderSidebar();
+  renderLeaseList();
 });
-document.getElementById('searchInput').oninput = e => { S.search = e.target.value; renderSidebar(); };
+document.getElementById('searchInput').oninput = e => { S.search = e.target.value; renderLeaseList(); };
 document.getElementById('btnNewGrant').onclick = () => openGrantModal(null);
 document.getElementById('btnSettings').onclick = openSettingsModal;
 document.getElementById('setAutoResume').onchange = async e => {

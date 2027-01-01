@@ -2,14 +2,10 @@
 import json
 from functools import partial
 import os
-from pathlib import Path
 import queue
-import secrets
 import sys
 import threading
 import time
-
-import platform_compat
 
 out = sys.stdout
 sys.stdout = open(os.devnull, "w")
@@ -17,7 +13,7 @@ _send_lock = threading.Lock()
 
 
 def send(kind, **fields):
-    line = json.dumps(dict(kind=kind, **fields), ensure_ascii=True) + "\n"
+    line = json.dumps(dict(kind=kind, **fields), ensure_ascii=True, separators=(",", ":")) + "\n"
     with _send_lock:
         out.write(line)
         out.flush()
@@ -31,20 +27,40 @@ def commands(q):
         q.put({"op": "quit"})
 
 
+def _publish_updates(managers, refresh):
+    """Coalesce queued row changes. The desktop needs fresh state before each group of replies."""
+    replies = []
+
+    def publish():
+        refresh()
+        for kind, fields in replies:
+            send(kind, **fields)
+        replies.clear()
+
+    changed = False
+    for manager in managers:
+        # This loop is the only consumer. Defer new arrivals to the next pass
+        # so a busy manager cannot starve commands or the other hosts.
+        for _ in range(manager.events.qsize()):
+            kind, msg = manager.events.get_nowait()
+            if kind in ("error", "warn"):
+                if changed:
+                    publish()
+                send(kind, text=manager.target + " · " + msg)
+            elif kind in ("live", "adjusted", "resumed"):
+                replies.append((kind, {"unit": msg}))
+            elif kind in ("gpus_adjusted", "backup_attached"):
+                replies.append((kind, json.loads(msg)))
+            changed = True
+    if changed:
+        publish()
+
+
 def main():
-    import base64, hashlib, subprocess as sp, tempfile
-    import borrower_tools
-    import easytier_engine
+    import easytier_config
     import hosts_store
-    import monitor_console
-    import ssh_scanner
-    import updater
+    from lease_state import CLOSED, attach_managers, describe, load_device_aliases, state_lists
     from version import APP_VERSION, GITHUB_REPO
-    from leases import Manager, data_root, describe, edit_host, public_row, refresh_inventory, CLOSED
-    from request_info import (
-        tailscale_devices, lan_interfaces, check_tailscale_peer, validate_lan_pair,
-        load_device_aliases, save_device_alias, is_generic_peer_host,
-    )
 
     managers = {}
     locks = {}
@@ -60,99 +76,14 @@ def main():
             return {}
 
     def attach():
-        hosts = configured_hosts()
-        for target in list(hosts):
-            if target in managers:
-                continue
-            root = data_root(target)
-            root.mkdir(parents=True, exist_ok=True)
-            lock = (root / "manager.lock").open("a+b")
-            try:
-                platform_compat.lock_file_nonblocking(lock)
-            except OSError:
-                lock.close()
-                continue
-            try:
-                manager = Manager(root, target)
-            except Exception as exc:
-                lock.close()
-                msg = f"{target} 接管失败，其他主机不受影响：{describe(exc)}"
-                if attach_errors.get(target) != msg:
-                    attach_errors[target] = msg
-                    send("error", text=msg)
-                continue
-            attach_errors.pop(target, None)
-            locks[target] = lock
-            managers[target] = manager
-            if any(r["state"] == "待核实" for r in manager.snapshot().values()):
-                manager.run_task(manager.recover)
-        return hosts
+        return attach_managers(managers, locks, attach_errors, lambda msg: send("error", text=msg))
 
-    def refresh():
-        hosts = configured_hosts()
-        aliases = load_device_aliases()
-        rows = []
-        for target, manager in list(managers.items()):
-            cfg = hosts.get(target, manager.config)
-            et_live_units = []
-            with manager.guard:
-                snap_items = [(u, dict(r), bool(manager.sessions.get(u) and manager.sessions[u].changing)) for u, r in manager.rows.items()]
-            for unit, row, _ in snap_items:
-                if (row.get("net_mode") == "easytier" or row.get("backup_mode") == "easytier") and row.get("state") == "使用中":
-                    et_live_units.append(unit)
-            et_stats_map = {u: manager.get_et_live_stats(u) for u in et_live_units}
-            for unit, row, is_changing in snap_items:
-                public = public_row(row)
-                workspace = row.get("workspace_origin") or cfg
-                pid = str(row.get("peer_id") or "")
-                bpid = str(row.get("ts_backup_peer_id") or "")
-                alias_pid = pid or bpid
-                alias = aliases.get(alias_pid, "").strip()
-                if pid and aliases.get(pid, "").strip():
-                    pa = aliases[pid].strip()
-                    base_dev = str(row.get("device_base") or "").strip()
-                    cur_dev = base_dev or str(public.get("device") or "")
-                    if is_generic_peer_host(cur_dev) or pa.lower() == cur_dev.lower():
-                        public["device"] = pa
-                    elif base_dev or pa.lower() not in cur_dev.lower():
-                        public["device"] = f"{pa} ({cur_dev})"
-                if bpid and aliases.get(bpid, "").strip():
-                    ba = aliases[bpid].strip()
-                    base_bdev = str(row.get("ts_backup_device_base") or "").strip()
-                    cur_bdev = base_bdev or str(public.get("ts_backup_device") or "")
-                    if is_generic_peer_host(cur_bdev) or ba.lower() == cur_bdev.lower():
-                        public["ts_backup_device"] = ba
-                    elif base_bdev or ba.lower() not in cur_bdev.lower():
-                        public["ts_backup_device"] = f"{ba} ({cur_bdev})"
-                public["can_rename_device"] = bool(alias_pid)
-                public["device_alias"] = alias
-                row_extras = hosts_store.resolve_row_extra_dirs(row, cfg)
-                for ed in row_extras:
-                    if "mount" not in ed:
-                        ed["mount"] = hosts_store.extra_dir_sandbox_mount(
-                            ed, cfg.get("home", ""), cfg.get("readonly_binds")
-                        )
-                public.update(
-                    unit=unit,
-                    target=target,
-                    host_label=cfg.get("label", target),
-                    host_home=workspace["home"],
-                    workspace_root=workspace["workspace_root"],
-                    extra_dirs=row_extras,
-                    host_port=cfg.get("port", 24090),
-                    gpu_model=cfg.get("gpu_model", ""),
-                    changing=is_changing,
-                    et_tunnel=et_stats_map.get(unit),
-                )
-                rows.append(public)
-        rows.sort(key=lambda r: r["created"], reverse=True)
-        host_list = []
-        for hid, cfg in hosts.items():
-            item = dict(cfg)
-            m = managers.get(hid)
-            item["available"] = hid in managers
-            item["active_count"] = sum(1 for r in m.snapshot().values() if r["state"] not in CLOSED) if m else 0
-            host_list.append(item)
+    @hosts_store.snapshot_directory()
+    def refresh(hosts=None):
+        if hosts is None:
+            hosts = configured_hosts()
+        aliases = load_device_aliases() if managers else {}
+        rows, host_list = state_lists(hosts, managers, aliases, include_transport=False)
         send(
             "state",
             rows=rows,
@@ -162,12 +93,12 @@ def main():
             data_dir=str(hosts_store.data_dir()),
             app_version=APP_VERSION,
             github_repo=GITHUB_REPO,
-            easytier=easytier_engine.easytier_status(),
+            easytier=easytier_config.easytier_status(),
             settings=hosts_store.load_settings(),
         )
 
     def find(unit):
-        matches = [m for m in managers.values() if unit in m.snapshot()]
+        matches = [m for m in managers.values() if m.has_unit(unit)]
         if len(matches) != 1:
             raise ValueError("找不到唯一的授权记录，请重新选择。")
         return matches[0]
@@ -179,10 +110,11 @@ def main():
     quit_reason = "exit"
     et_stats_cache = {}
     et_poll_busy = False
-    monitor = monitor_console.BackgroundMonitor()
+    monitor = None
     try:
-        attach()
-        refresh()
+        refresh(attach())
+        from monitor_console import BackgroundMonitor
+        monitor = BackgroundMonitor()
         monitor.start()
         retry_at = time.monotonic() + 3
         et_poll_at = time.monotonic() + 6
@@ -227,22 +159,7 @@ def main():
                     run_bg(_poll_et)
                 elif et_stats_cache:
                     et_stats_cache.clear()
-            for manager in list(managers.values()):
-                while not manager.events.empty():
-                    kind, msg = manager.events.get()
-                    if kind == "error":
-                        send("error", text=manager.target + " · " + msg)
-                    elif kind == "warn":
-                        send("warn", text=manager.target + " · " + msg)
-                    refresh()
-                    if kind in ("live", "adjusted", "resumed"):
-                        send(kind, unit=msg)
-                    elif kind == "gpus_adjusted":
-                        info = json.loads(msg)
-                        send("gpus_adjusted", **info)
-                    elif kind == "backup_attached":
-                        info = json.loads(msg)
-                        send("backup_attached", **info)
+            _publish_updates(list(managers.values()), refresh)
             try:
                 data = q.get(timeout=.16)
             except queue.Empty:
@@ -263,27 +180,31 @@ def main():
                 if op == "easytier_info":
                     ref = bool(data.get("refresh", False))
                     def _load_et(ref=ref):
+                        import easytier_engine
+
                         try:
                             send("easytier_info",
-                                 status=easytier_engine.easytier_status(),
+                                 status=easytier_config.easytier_status(),
                                  relays=easytier_engine.probe_relays(refresh=ref))
                         except Exception as exc:
-                            send("easytier_info", status=easytier_engine.easytier_status(), relays=[], error=describe(exc))
+                            send("easytier_info", status=easytier_config.easytier_status(), relays=[], error=describe(exc))
                     run_bg(_load_et)
                     continue
                 if op == "easytier_set_config":
                     custom_r = data.get("custom_relay")
                     pref_r = data.get("preferred_relay")
                     def_lock = data.get("default_lock_device")
-                    cfg_saved = easytier_engine.save_config(
+                    cfg_saved = easytier_config.save_config(
                         custom_relay=custom_r,
                         preferred_relay=pref_r,
                         default_lock_device=def_lock,
                     )
                     sel_relay = cfg_saved.get("preferred_relay") or "auto"
                     def _reload_et(sel_relay=sel_relay):
+                        import easytier_engine
+
                         send("easytier_info",
-                             status=easytier_engine.easytier_status(),
+                             status=easytier_config.easytier_status(),
                              relays=easytier_engine.probe_relays(refresh=True),
                              select_relay=sel_relay)
                     run_bg(_reload_et)
@@ -302,6 +223,8 @@ def main():
                 if op == "list_peers":
                     selected_pid = str(data.get("selected_peer_id") or "")
                     def _load_peers(selected_pid=selected_pid):
+                        from request_info import lan_interfaces, tailscale_devices
+
                         ts_devs, ts_err = [], ""
                         try:
                             ts_devs = tailscale_devices()
@@ -316,11 +239,12 @@ def main():
                     run_bg(_load_peers)
                     continue
                 if op == "set_device_alias":
+                    from request_info import save_device_alias
                     pid = str(data.get("peer_id") or "").strip()
                     if not pid and data.get("unit"):
                         unit_key = str(data.get("unit") or "").strip()
                         mgr = find(unit_key)
-                        r_snap = mgr.snapshot().get(unit_key, {})
+                        r_snap = mgr.snapshot_row(unit_key) or {}
                         pid = str(r_snap.get("peer_id") or r_snap.get("ts_backup_peer_id") or "").strip()
                     if not pid:
                         raise ValueError("该授权未绑定可设置别名的 Tailscale 设备。")
@@ -331,6 +255,8 @@ def main():
                         m.sync_device_alias(pid, old_alias, alias)
                     refresh()
                     def _reload_after_alias(pid=pid):
+                        from request_info import lan_interfaces, tailscale_devices
+
                         ts_devs, ts_err = [], ""
                         try:
                             ts_devs = tailscale_devices()
@@ -361,6 +287,7 @@ def main():
                     transport = str(data.get("transport") or "ssh").strip()
                     def _list_dirs(seq=seq, ssh_host=ssh_host, ssh_cfg=ssh_cfg, prefix=prefix, transport=transport):
                         try:
+                            import ssh_scanner
                             res = ssh_scanner.complete_remote_dirs(ssh_host, prefix, ssh_cfg, transport=transport)
                             send("remote_dirs", seq=seq, ssh_host=ssh_host, prefix=prefix, **res)
                         except Exception as exc:
@@ -372,6 +299,7 @@ def main():
                     extra = data.get("extra_files") or []
                     def _scan(seq=seq, extra=extra):
                         try:
+                            import ssh_scanner
                             res = ssh_scanner.scan_ssh_configs(extra_files=extra)
                             send("ssh_scan", seq=seq, sources=res["sources"], entries=res["entries"])
                         except Exception as exc:
@@ -384,6 +312,7 @@ def main():
                     ssh_cfg = str(data.get("ssh_config") or "").strip()
                     def _probe(seq=seq, ssh_host=ssh_host, ssh_cfg=ssh_cfg):
                         try:
+                            import ssh_scanner
                             res = ssh_scanner.probe_ssh_host(ssh_host, ssh_cfg)
                             send("host_probe", seq=seq, host=res)
                         except Exception as exc:
@@ -405,6 +334,7 @@ def main():
                     hid = str(data.get("id") or "").strip()
                     def _probe_local(seq=seq, hid=hid):
                         try:
+                            import ssh_scanner
                             res = ssh_scanner.probe_local_host(hid)
                             send("host_probe", seq=seq, host=res)
                         except Exception as exc:
@@ -417,6 +347,7 @@ def main():
                     cfg = hosts_store.get_host(hid)
                     def _refresh_gpu(seq=seq, hid=hid, cfg=cfg):
                         try:
+                            import ssh_scanner
                             if hosts_store.is_local_host(cfg):
                                 probed = ssh_scanner.probe_local_host(hid)
                             else:
@@ -427,6 +358,7 @@ def main():
                     run_bg(_refresh_gpu)
                     continue
                 if op == "_host_reloaded":
+                    from leases import refresh_inventory
                     hid = data["id"]
                     probed = data["probed"]
                     try:
@@ -440,6 +372,7 @@ def main():
                          warnings=probed.get("warnings") or [])
                     continue
                 if op == "save_host":
+                    from leases import edit_host
                     raw_host = data["host"]
                     normalized = hosts_store.normalize_host(raw_host)
                     hid = normalized["id"]
@@ -450,6 +383,7 @@ def main():
                     send("host_saved", id=hid)
                     continue
                 if op == "delete_host":
+                    from leases import edit_host
                     hid = hosts_store.validate_host_id(str(data.get("id") or ""))
                     edit_host(hid, None, managers.get(hid))
                     if hid in managers:
@@ -462,6 +396,7 @@ def main():
                     send("host_deleted", id=hid)
                     continue
                 if op == "grant_direct":
+                    from request_info import check_tailscale_peer, validate_lan_pair
                     target = data["target"]
                     if target not in managers:
                         raise ValueError("该主机当前不可用或正在由另一个管理器负责，请检查「主机管理」。")
@@ -492,7 +427,7 @@ def main():
                             validate_lan_pair(lan_bind, peer_ip)
                     elif net_mode == "easytier":
                         if et_relay and et_relay != "auto":
-                            easytier_engine.validate_relay_url(et_relay)
+                            easytier_config.validate_relay_url(et_relay)
                     elif net_mode == "lan":
                         lan_bind, peer_ip = validate_lan_pair(lan_bind, peer_ip)
                     else:
@@ -529,6 +464,7 @@ def main():
                     manual = bool(data.get("manual", False))
                     def _check_upd(manual=manual):
                         try:
+                            import updater
                             info = updater.check_for_update()
                             send("update_status", manual=manual, **info)
                         except Exception as exc:
@@ -542,6 +478,7 @@ def main():
                     sha = str(data.get("sha256") or "").strip()
                     def _dl_upd(url=url, filename=filename, sha=sha):
                         try:
+                            import updater
                             path = updater.download_installer(url, filename, sha)
                             send("update_downloaded", path=path)
                         except Exception as exc:
@@ -552,6 +489,7 @@ def main():
                     seq = int(data.get("seq", 0))
                     def _b_stat(seq=seq):
                         try:
+                            import borrower_tools
                             send("borrower_status", seq=seq, **borrower_tools.borrower_status())
                         except Exception as exc:
                             send("borrower_status", seq=seq, error=describe(exc))
@@ -562,6 +500,7 @@ def main():
                     raw_code = str(data.get("code") or "")
                     def _b_peek(seq=seq, raw_code=raw_code):
                         try:
+                            import borrower_tools
                             send("borrower_code_info", seq=seq, **borrower_tools.peek_connect_code(raw_code))
                         except Exception as exc:
                             send("borrower_code_info", seq=seq, error=describe(exc))
@@ -573,6 +512,7 @@ def main():
                     alias = str(data.get("alias") or "").strip()
                     def _b_imp(seq=seq, raw_code=raw_code, alias=alias):
                         try:
+                            import borrower_tools
                             send("borrower_imported", seq=seq, **borrower_tools.import_connect_code(raw_code, alias))
                         except Exception as exc:
                             send("borrower_imported", seq=seq, error=describe(exc))
@@ -583,6 +523,7 @@ def main():
                     alias = str(data.get("alias") or "").strip()
                     def _b_rem(seq=seq, alias=alias):
                         try:
+                            import borrower_tools
                             send("borrower_removed", seq=seq, **borrower_tools.remove_client_link(alias))
                         except Exception as exc:
                             send("borrower_removed", seq=seq, error=describe(exc))
@@ -593,6 +534,7 @@ def main():
                     alias = str(data.get("alias") or "").strip()
                     def _b_test(seq=seq, alias=alias):
                         try:
+                            import borrower_tools
                             send("borrower_test", seq=seq, **borrower_tools.test_client_link(alias))
                         except Exception as exc:
                             send("borrower_test", seq=seq, alias=alias, error=describe(exc))
@@ -603,6 +545,7 @@ def main():
                     alias = str(data.get("alias") or "").strip()
                     def _b_stop(seq=seq, alias=alias):
                         try:
+                            import borrower_tools
                             send("borrower_tunnel_stopped", seq=seq, **borrower_tools.stop_client_tunnel(alias))
                         except Exception as exc:
                             send("borrower_tunnel_stopped", seq=seq, alias=alias, error=describe(exc))
@@ -630,7 +573,7 @@ def main():
                 elif op in ("revoke", "delete"):
                     unit = data["unit"]
                     manager = find(unit)
-                    if op == "delete" and manager.snapshot()[unit]["state"] in CLOSED:
+                    if op == "delete" and manager.snapshot_row(unit, required=True)["state"] in CLOSED:
                         manager.delete_record(unit)
                     else:
                         manager.revoke(unit, op == "delete")
@@ -639,7 +582,8 @@ def main():
                 send("error", text=describe(e))
                 refresh()
     finally:
-        monitor.stop()
+        if monitor is not None:
+            monitor.stop()
         preserve = (
             quit_reason == "system_shutdown"
             and bool(hosts_store.load_settings().get("auto_resume", False))

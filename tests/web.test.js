@@ -20,7 +20,7 @@ function page() {
   function el(id) {
     if (!nodes.has(id)) nodes.set(id, {
       value: '', dataset: {}, style: {}, classList: { toggle() {}, add() {}, remove() {} },
-      querySelectorAll: () => []
+      querySelector: () => null, querySelectorAll: () => []
     });
     return nodes.get(id);
   }
@@ -31,6 +31,7 @@ function page() {
     setTimeout() {}, clearTimeout() {}, setInterval() {}, clearInterval() {}
   });
   vm.runInContext(script.slice(0, script.indexOf('(async function boot()')), ui);
+  const api = ui.api;
   const state = vm.runInContext('S', ui);
   state.tab = 'files';
   state.state = {
@@ -48,8 +49,31 @@ function page() {
     el('fUnitSel').value = unit;
     el('fUnitSel').onchange();
   };
-  return { ui, state, el, select, requests, prompts };
+  return { ui, state, el, select, requests, prompts, api };
 }
+
+test('仅对产生 ETag 的状态快照发起条件请求，304 复用对象且不读取响应体', async () => {
+  const { ui, state, api } = page();
+  const tags = [], tag = '"snapshot-1"';
+  let reads = 0;
+  state.state = null;
+  ui.fetch = async (url, opts) => {
+    assert.equal(url, '/api/state');
+    tags.push(opts.headers['If-None-Match']);
+    const unchanged = tags.length === 2;
+    return {
+      ok: !unchanged, status: unchanged ? 304 : 200,
+      headers: { get: key => key.toLowerCase() === 'etag' ? tag : null },
+      json: async () => ({ version: ++reads })
+    };
+  };
+  const first = state.state = await api('GET', '/api/state');
+  assert.equal(await api('GET', '/api/state'), first);
+  assert.equal(reads, 1);
+  state.state = { ...first };
+  assert.equal((await api('GET', '/api/state')).version, 2);
+  assert.deepEqual(tags, [undefined, tag, undefined]);
+});
 
 test('切换授权后清空预览，过期的整盘和单目录操作均无效', async () => {
   const { ui, state, el, select, requests, prompts } = page();
@@ -69,6 +93,38 @@ test('切换授权后清空预览，过期的整盘和单目录操作均无效',
   assert.deepEqual(requests.filter(x => x.url.endsWith('/purge')), [
     { url: '/api/files/purge', unit: B, token: 'one-' + B, disk: 'Home' }
   ]);
+});
+
+test('长列表局部更新不替换其他组，点击子元素后能切换授权并清空文件预览', () => {
+  const { ui, state, el } = page();
+  const list = el('leaseList');
+  const rows = state.state.rows = Array.from({length: 80}, (_, i) => ({
+    unit: 'gpu-lease-' + String(i).padStart(16, '0'), who: '用户' + i, state: '已停止'
+  }));
+  ui.renderSidebar();
+  assert.equal((list.innerHTML.match(/class="lease-item /g) || []).length, rows.length);
+  const groups = list.innerHTML.match(/class="lease-group"/g);
+  assert.ok(groups.length > 1);
+  const writes = [];
+  list.children = groups.map((_, i) => ({set outerHTML(value) { writes.push([i,value]); }}));
+  ui.renderSidebar();
+  assert.equal(writes.length, 0);
+  rows[0].who = '<新姓名>';
+  ui.renderSidebar();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0][0], 0);
+  assert.match(writes[0][1], /&lt;新姓名&gt;/);
+  state.fileSummary = { unit: rows[0].unit };
+  const unit = rows[1].unit;
+  list.onclick({target: {closest: () => ({dataset:{unit}})}});
+  assert.equal(state.selectedUnit, unit);
+  assert.equal(state.tab, 'detail');
+  assert.equal(state.fileSummary, null);
+  el('searchInput').oninput({target:{value:'不存在的名称'}});
+  assert.match(list.innerHTML, /暂无授权记录/);
+  el('searchInput').oninput({target:{value:'用户79'}});
+  assert.match(list.innerHTML, /用户79/);
+  assert.doesNotMatch(list.innerHTML, /用户78/);
 });
 
 test('旧扫描返回时不得覆盖较新的授权，即使切回原授权', async () => {
@@ -129,12 +185,12 @@ test('刚打开监控就显示后台曲线，实时请求失败后仍保留', as
   };
   ui.switchTab('monitor');
   await new Promise(resolve => setImmediate(resolve));
-  assert.match(el('content').innerHTML, /<polyline/);
+  assert.match(el('gpuTrend').innerHTML, /<polyline/);
   assert.doesNotMatch(el('content').innerHTML, /实时状态/);
   fail(new Error('offline'));
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(state.monPending, null);
-  assert.match(el('content').innerHTML, /<polyline/);
+  assert.match(el('gpuTrend').innerHTML, /<polyline/);
 });
 
 test('迟到的历史预览不能覆盖已刷新的实时数据', async () => {
@@ -191,6 +247,61 @@ test('隐藏的 GPU 不出现在折线或悬停详情里，单点也可查看', 
   assert.match(hit.html, /52%/);
 });
 
+test('两张趋势图和悬停共用一次布局，卡序变化与单卡缺采不串线', () => {
+  const { ui, state, el } = page();
+  const a = {i:3, u:65, m:2048, mt:8192}, b = {i:11, u:29, m:3072, mt:24576};
+  const rows = [[a,b], [b], [b,a]].map((gpus, i) => ({ t:1700000000+i*30, gpus }));
+  const root = el('gpuTrend');
+  root.clientWidth = 900;
+  let calls = 0, layout;
+  const original = ui.trendLayout;
+  ui.trendLayout = (...args) => { calls++; return layout = original(...args); };
+  state.monData = { history:rows, hours:[] };
+  ui.bindTrend(rows);
+  assert.equal(calls, 1);
+  assert.equal(root.innerHTML.match(/class="trend-marker"/g).length, 2);
+  assert.equal(root.innerHTML.match(/<polyline/g).length, 3);
+  assert.equal(root.innerHTML.match(/<circle/g).length, 6);
+  const hit = i => ui.trendHit(rows, 900, layout.x(rows[i]), layout);
+  assert.doesNotMatch(hit(1).html, /GPU 3/);
+  assert.match(hit(1).html, /GPU 11.*29%/);
+  state.monHidden.add(11);
+  assert.match(hit(2).html, /GPU 3.*65%/);
+  assert.match(hit(2).memMarker, /cy="104\.5"/);
+  assert.doesNotMatch(hit(2).html, /GPU 11/);
+  assert.equal(calls, 1);
+});
+
+test('热力图仅重绘有变化的日期和小时，清空后可重新加载', () => {
+  const { ui, el } = page();
+  const stamp = ui.fmtTime(Date.now()/1000).slice(0,13);
+  const hours = [{stamp, gpus:[{i:2, n:1, total:50, peak:50, idle:0, mem:4096}]}];
+  const root = el('gpuHours'), changed = [], table = [];
+  root.children = [{},{}];
+  root.querySelectorAll = () => Array.from({length:7}, (_, i) => ({
+    set innerHTML(value) { changed.push([i, value]); }
+  }));
+  const readout = { textContent:'旧读数' };
+  root.querySelector = sel => sel === '.hour-readout' ? readout :
+    {rows:[{set outerHTML(value) { table.push(value); }}]};
+  ui.hourReport(hours, root);
+  assert.match(root.innerHTML, /平均 50\.0%/);
+  ui.hourReport(hours, root);
+  assert.equal(changed.length + table.length, 0);
+  assert.match(readout.textContent, /移动鼠标/);
+  hours[0].gpus[0].total = 25;
+  ui.hourReport(hours, root);
+  assert.equal(changed.length, 1);
+  assert.equal(changed[0][0], 6);
+  assert.match(changed[0][1], /平均 25\.0%/);
+  assert.equal(table.length, 1);
+  assert.match(table[0], /25\.0%/);
+  ui.hourReport([], root);
+  assert.equal(root.innerHTML, '');
+  ui.hourReport(hours, root);
+  assert.match(root.innerHTML, /平均 25\.0%/);
+});
+
 test('手动切换时间范围只读历史，保留当次实时状态', async () => {
   const { ui, state, el, requests } = page();
   state.tab = 'monitor';
@@ -220,6 +331,12 @@ test('30 天热力图按卡样本加权统计，未采样小时和隐藏的卡�
   const week = ui.hourReport(hours);
   assert.equal(week.match(/data-info=/g).length,168);
   assert.match(week,/平均 66.7%　峰值 99%　空闲 0.0%/);
+  hours[0].gpus[1].mem = 9216;
+  assert.match(ui.hourReport(hours), /单卡最高显存 9\.0 GiB/);
+  hours[0].gpus[1].peak = 94;
+  assert.match(ui.hourReport(hours), /峰值 94%/);
+  hours[0].gpus[1].idle = 1;
+  assert.match(ui.hourReport(hours), /空闲 33\.3%/);
   const rows = [{t:1700000000, gpus:[{i:1,u:42,m:9216,mt:24576,tp:61,pw:134}]}];
   const tip = ui.trendHit(rows,960,300).html;
   assert.match(tip,/9\.0 GiB/);

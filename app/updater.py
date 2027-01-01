@@ -17,13 +17,14 @@ import urllib.request
 
 import hosts_store
 import platform_compat
-from version import APP_VERSION, GITHUB_MIRROR_PREFIXES, GITHUB_REPO, MANIFEST_URLS, RELEASE_PAGE_URL
+from version import (
+    APP_VERSION, DEFAULT_DOWNLOAD_THREADS, GITHUB_MIRROR_PREFIXES, GITHUB_REPO, MANIFEST_URLS, RELEASE_PAGE_URL,
+)
 
 SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)(?:[-+].*)?$")
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 CONTENT_RANGE_RE = re.compile(r"^bytes\s+(\d+)-(\d+)/(\d+)$", re.IGNORECASE)
 
-DEFAULT_DOWNLOAD_THREADS = 4
 MAX_DOWNLOAD_THREADS = 8
 MIN_MULTITHREAD_BYTES = 2 * 1024 * 1024
 MAX_INSTALLER_BYTES = 100 * 1024 * 1024

@@ -1,34 +1,20 @@
 """Desktop controller for the GPU gateways using encrypted one-shot connection codes."""
-import asyncio
 import base64
-from concurrent.futures import Future
 from contextlib import contextmanager
 from functools import partial
-import hashlib
 import importlib.util
 import ipaddress
 import json
 from pathlib import Path
 import queue
-import re
-import secrets
-import subprocess as sp
-import tempfile
 import threading
 import time
 
-from client_profile import prepare, validate_profile, windows_protect
-import easytier_engine
 import hosts_store
-import link_codec
-import platform_compat
-from request_info import (
-    CONTROLLER, check_tailscale_peer, is_generic_peer_host,
-    maybe_remember_device_alias, resolve_peer_label, tailnet_endpoint, validate_lan_pair,
+from lease_state import (
+    CLOSED, CONTROLLER, UNIT, data_root, describe, is_generic_peer_host, public_row, validate_unit,
 )
 
-CLOSED = {"已撤销", "已到期", "已停止"}
-UNIT = re.compile(r"gpu-lease-[a-f0-9]{16}")
 PROBE = Path(__file__).with_name("file_probe.py")
 spec = importlib.util.spec_from_file_location("gateway", CONTROLLER)
 gateway = importlib.util.module_from_spec(spec)
@@ -37,6 +23,11 @@ spec.loader.exec_module(gateway)
 
 def make_ephemeral_key():
     """Generate a per-grant Ed25519 keypair in temp dir and return (public_key, fingerprint, private_key)."""
+    import hashlib
+    import subprocess as sp
+    import tempfile
+    import platform_compat
+
     keygen_bin = platform_compat.find_exe("ssh-keygen", "ssh-keygen")
     with tempfile.TemporaryDirectory(dir=hosts_store.tmp_dir()) as d:
         k = Path(d) / "grant_key"
@@ -55,23 +46,6 @@ def data_dir():
     return hosts_store.data_dir()
 
 
-def validate_unit(unit):
-    if not UNIT.fullmatch(unit):
-        raise ValueError("授权编号不合法，已停止操作。")
-    return unit
-
-
-def data_root(target):
-    return hosts_store.host_data_dir(target)
-
-
-def public_row(row):
-    """列表只展示公开状态，离线读取历史也不返回封存的连接配置。"""
-    return {k: v for k, v in row.items() if k not in (
-        "public_key", "peer_id", "sealed_profile", "sealed_code", "sealed_et_room",
-        "relay_ip", "ts_backup_peer_id", "ts_backup_bind", "workspace_origin")}
-
-
 @contextmanager
 def _host_editor(target, manager):
     """离线命令也要遵守桌面端和后台持有的主机锁。"""
@@ -83,10 +57,11 @@ def _host_editor(target, manager):
     root.mkdir(parents=True, exist_ok=True)
     with (root / "manager.lock").open("a+b") as lock:
         try:
-            platform_compat.lock_file_nonblocking(lock)
+            hosts_store.lock_file_nonblocking(lock)
         except OSError as exc:
             raise RuntimeError("该主机正由另一管理器负责，请在该管理器中修改。") from exc
-        yield Manager(root, target) if target in hosts_store.load_hosts() else None
+        config = hosts_store.load_hosts().get(target)
+        yield Manager(root, target, config=config) if config else None
 
 
 def edit_host(target, host, manager=None, *, expected=None):
@@ -168,6 +143,9 @@ print(json.dumps(result))
 
 def purge_remote(unit, extra_dirs, *, target, origin=None):
     """Safely delete the remote workspace and extra directories when deleting a record."""
+    import subprocess as sp
+    import platform_compat
+
     validate_unit(unit)
     cfg = hosts_store.workspace_config(gateway.target_config(target), origin)
     payload = PROBE.read_bytes() + f"\ndispatch_auto_purge({unit!r},{extra_dirs!r},{cfg!r})\n".encode("utf-8")
@@ -185,16 +163,10 @@ def purge_remote(unit, extra_dirs, *, target, origin=None):
     return data
 
 
-def describe(error):
-    if isinstance(error, sp.CalledProcessError):
-        return "无法完成组机 SSH 或 Tailscale 操作。请检查网络、所选主机和 SSH 登录。"
-    if isinstance(error, sp.TimeoutExpired):
-        return "连接超时。请检查中转电脑到组机的网络。"
-    return str(error)[:300] or "操作失败，请检查连接。"
-
-
 class Session:
     def __init__(self):
+        from concurrent.futures import Future
+
         self.stop = threading.Event()
         self.stopped = Future()
         self.change = None
@@ -207,6 +179,8 @@ class Session:
         return self.change is not None and not self.change.done()
 
     def request_change(self, *command):
+        from concurrent.futures import Future
+
         # 调用方持有 Manager.guard，每条授权同时只允许一次变更。
         self.change = Future()
         self.changes.put(command)
@@ -292,9 +266,9 @@ class Listener:
 
 
 class Manager:
-    def __init__(self, root, target):
+    def __init__(self, root, target, *, config=None):
         self.target = target
-        self.config = gateway.target_config(target)
+        self.config = config if config is not None else gateway.target_config(target)
         self.root = Path(root)
         self.root.mkdir(exist_ok=True, parents=True)
         self.path = self.root / "history.json"
@@ -337,6 +311,8 @@ class Manager:
             return self.workers > 0 or any(r["state"] not in CLOSED for r in self.rows.values())
 
     def event_loop(self):
+        import asyncio
+
         with self.guard:
             if self.loop is None:
                 self.loop = asyncio.new_event_loop()
@@ -368,9 +344,13 @@ class Manager:
             self.loop.call_soon_threadsafe(self.loop.stop)
 
     def save(self, rows):
+        import secrets
+        import platform_compat
+
         tmp = self.root / f"history.{secrets.token_hex(4)}.tmp"
         try:
-            tmp.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+            # This atomic rewrite runs under the manager guard on every state change.
+            tmp.write_text(json.dumps(rows, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
             platform_compat.replace_file(tmp, self.path)
             self.rows = rows
         finally:
@@ -448,26 +428,44 @@ class Manager:
             if changed:
                 self.save(rows)
 
+    def has_unit(self, unit):
+        with self.guard:
+            return unit in self.rows
+
+    def snapshot_row(self, unit, *, required=False):
+        """Copy one row under the same lock used for full snapshots."""
+        with self.guard:
+            row = self.rows[unit] if required else self.rows.get(unit)
+            return dict(row) if row is not None else None
+
     def snapshot(self):
         with self.guard:
             return {u: dict(r) for u, r in self.rows.items()}
 
     def package(self, unit):
+        from client_profile import validate_profile
+
         row = self.rows.get(validate_unit(unit), {})
         alias = validate_profile(row["profile_id"]) if "profile_id" in row else unit
         return self.root / (alias + ".zip")
 
     def _seal_code(self, profile_id, peer_id, code_payload):
+        from client_profile import windows_protect
+
         binding = json.dumps(["code", profile_id, self.target, peer_id]).encode("utf-8")
         raw = json.dumps(code_payload, ensure_ascii=False).encode("utf-8")
         return base64.b64encode(windows_protect(raw, binding)).decode("ascii")
 
     def _seal_et_room(self, profile_id, peer_id, room_cfg):
+        from client_profile import windows_protect
+
         binding = json.dumps(["et_room", profile_id, self.target, peer_id]).encode("utf-8")
         raw = json.dumps(room_cfg, ensure_ascii=False).encode("utf-8")
         return base64.b64encode(windows_protect(raw, binding)).decode("ascii")
 
     def _unseal_et_room(self, row):
+        from client_profile import windows_protect
+
         sealed = row.get("sealed_et_room")
         profile_id = row.get("profile_id")
         peer_id = row.get("peer_id") or ""
@@ -543,10 +541,11 @@ class Manager:
 
     def _rebuild_dual_code(self, unit, et_room, ts_bind, ts_port):
         """Re-encode the live lease's existing keypair/cert into a dual-channel GPU-KEY-V1 token."""
-        row = self.snapshot().get(validate_unit(unit))
+        row = self.snapshot_row(validate_unit(unit))
         if not row:
             raise ValueError("找不到该授权记录。")
         cur_code = self.get_connect_code(unit)
+        import link_codec
         decoded = link_codec.decode_link(cur_code["token"])
         encoded = link_codec.encode_link(
             alias=decoded["suggested_alias"],
@@ -597,6 +596,7 @@ class Manager:
                 if any((r.get("peer") == peer or r.get("ts_backup_peer") == peer) and r["state"] not in CLOSED
                        for u2, r in self.rows.items() if u2 != unit):
                     raise ValueError("该 Tailscale 设备在此主机已有生效中的授权，请先结束原授权或选择另一台设备。")
+                from request_info import check_tailscale_peer
                 node, ts_bind, is_self, ts_status = check_tailscale_peer(peer)
                 return session.request_change(
                     "backup_ts", unit, 0,
@@ -609,13 +609,16 @@ class Manager:
                     raise ValueError("Tailscale 授权仅支持加绑 EasyTier 高速备用通道。")
                 rel = str(et_relay or "").strip()
                 if rel and rel != "auto":
-                    easytier_engine.validate_relay_url(rel)
+                    from easytier_config import validate_relay_url
+                    validate_relay_url(rel)
                 return session.request_change("backup_et", unit, 0, {"et_relay": rel})
             else:
                 raise ValueError("局域网直连模式无需跨网备用通道。")
 
     def get_connect_code(self, unit):
-        row = self.snapshot().get(validate_unit(unit))
+        from client_profile import windows_protect
+
+        row = self.snapshot_row(validate_unit(unit))
         if not row:
             raise ValueError("找不到该授权记录。")
         sealed = row.get("sealed_code")
@@ -639,6 +642,8 @@ class Manager:
             return
         if not client_private:
             return
+        import link_codec
+        from client_profile import validate_profile
         alias_id = validate_profile(info["profile_id"]) if "profile_id" in info else validate_unit(info["unit"])
         cfg = info.get("host_cfg") or gateway.target_config(self.target)
         def_alias = cfg.get("default_ssh_alias") or hosts_store.sanitize_alias(cfg["id"])
@@ -741,7 +746,7 @@ class Manager:
         return self.run_task(self.purge_and_delete, unit)
 
     def purge_and_delete(self, unit):
-        row = self.snapshot().get(unit)
+        row = self.snapshot_row(unit)
         if not row or row["state"] not in CLOSED:
             raise RuntimeError("记录状态已变化，请重新选择。")
         extra_dirs = hosts_store.resolve_row_extra_dirs(row, self.config)
@@ -940,6 +945,8 @@ class Manager:
             threading.Thread(target=self._resume_many, args=(to_resume,), daemon=True).start()
 
     def run_task(self, fn, *args, completion=None):
+        from concurrent.futures import Future
+
         # 仅本次调用持有该回执，桌面端仍然接收原有事件。
         completion = completion or Future()
         with self.guard:
@@ -1016,6 +1023,8 @@ class Manager:
             return session.request_change("gpus", unit, revision + 1, gpus)
 
     async def apply_change(self, info, session, rev, seconds):
+        import asyncio
+
         reply = session.change
         unit = info["unit"]
         before = time.monotonic()
@@ -1047,6 +1056,8 @@ class Manager:
             self.events.put(("row", unit))
 
     async def apply_gpu_change(self, info, session, rev, new_gpus):
+        import asyncio
+
         reply = session.change
         unit = info["unit"]
         before = time.monotonic()
@@ -1090,6 +1101,11 @@ class Manager:
               extra_dir_ids=None, demo_seconds=0, unlimited=False, expected_peer_id=None, source=None,
               net_mode="tailscale", lan_bind="", et_lock_device=True, et_relay="", on_live=None,
               auto_resumed=False):
+        import asyncio
+        from client_profile import prepare
+        import easytier_engine
+        from request_info import check_tailscale_peer, maybe_remember_device_alias, resolve_peer_label, validate_lan_pair
+
         self.reload_config()
         gateway.validate_cards(self.target, gpus)
         cfg_extras = list(self.config.get("extra_dirs") or [])
@@ -1289,7 +1305,7 @@ class Manager:
             if unit is not None:
                 with self.guard:
                     self.sessions.pop(unit, None)
-                row = self.snapshot().get(unit)
+                row = self.snapshot_row(unit)
                 if row:
                     if self.preserve_on_stop and not session.stop.is_set():
                         if row.get("state") not in CLOSED:
@@ -1308,6 +1324,11 @@ class Manager:
                             session.stopped.set_result(unit)
 
     async def bridge(self, info, bind, peer, port):
+        import asyncio
+        import subprocess as sp
+        import easytier_engine
+        from request_info import maybe_remember_device_alias, resolve_peer_label, tailnet_endpoint
+
         unit = info["unit"]
         session = self.sessions[unit]
         running = set()
@@ -1334,10 +1355,10 @@ class Manager:
                         session.stop.set()
                         return
                     info["keep_at"] = sent
-                    if self.snapshot()[unit].get("keep_error"):
+                    if self.snapshot_row(unit, required=True).get("keep_error"):
                         self.update(unit, keep_error=False)
                 except Exception:
-                    if rev == info["revision"] and not self.snapshot()[unit].get("keep_error"):
+                    if rev == info["revision"] and not self.snapshot_row(unit, required=True).get("keep_error"):
                         self.update(unit, keep_error=True)
                     await asyncio.sleep(20)
 

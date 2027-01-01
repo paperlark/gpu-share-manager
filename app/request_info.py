@@ -5,44 +5,20 @@ import hashlib
 import ipaddress
 import json
 import os
-from pathlib import Path
 import re
 import socket
 import subprocess
 
 import hosts_store
+from lease_state import CONTROLLER, GENERIC_PEER_HOSTS, _aliases_file, is_generic_peer_host, load_device_aliases
 import platform_compat
 
-CONTROLLER = Path(__file__).resolve().parent / "gateway" / "access.py"
 PREFIXES = ("GPULINK", "GPU4090")
 TAILNET = ipaddress.IPv4Network("100.64.0.0/10")
 TAILNET6 = ipaddress.IPv6Network("fd7a:115c:a1e0::/48")
 LINK_LOCAL = ipaddress.IPv4Network("169.254.0.0/16")
 HIDDEN = platform_compat.HIDDEN
-GENERIC_PEER_HOSTS = {"device-of-shared-to-user", "shared-to-user", "localhost"}
 GENERIC_WHO_LABELS = {"", "device-of-shared-to-user", "shared-to-user", "局域网设备", "未命名共享设备"}
-
-
-def is_generic_peer_host(name):
-    s = str(name or "").strip()
-    return (not s) or s.lower() in GENERIC_PEER_HOSTS
-
-
-def _aliases_file() -> Path:
-    return hosts_store.data_dir() / "device_aliases.json"
-
-
-def load_device_aliases() -> dict:
-    p = _aliases_file()
-    if not p.is_file():
-        return {}
-    try:
-        raw = json.loads(p.read_text(encoding="utf-8-sig"))
-        if isinstance(raw, dict):
-            return {str(k).strip(): str(v).strip()[:32] for k, v in raw.items() if str(k).strip() and str(v).strip()}
-    except Exception:
-        pass
-    return {}
 
 
 def save_device_alias(peer_id: str, alias: str) -> dict:

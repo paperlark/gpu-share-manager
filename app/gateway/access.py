@@ -1,16 +1,11 @@
 """Windows controller. With no arguments, run a disposable loopback self-test only."""
-import argparse
-import asyncio
 import base64
 from contextlib import contextmanager
 import ipaddress
 import json
 from pathlib import Path
 import re
-import secrets
-import subprocess as sp
 import sys
-import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -19,9 +14,6 @@ if str(APP_ROOT) not in sys.path:
     sys.path.insert(0, str(APP_ROOT))
 
 import hosts_store
-import platform_compat
-
-HIDDEN = platform_compat.HIDDEN
 
 
 def targets():
@@ -56,6 +48,8 @@ def owner_args(target):
 
 def owner_python_cmd(target, extra_args=None, *, host_cfg=None):
     """Return (argv, env) to run Python -IB - either locally (Linux local host) or via SSH."""
+    import platform_compat
+
     cfg = host_cfg if host_cfg is not None else target_config(target)
     extra = [str(a) for a in (extra_args or [])]
     if hosts_store.is_local_host(cfg):
@@ -67,6 +61,9 @@ def owner_python_cmd(target, extra_args=None, *, host_cfg=None):
 
 
 def owner(command, data=None, *, target):
+    import subprocess as sp
+    import platform_compat
+
     # The desktop backend owns stdin for JSON commands. Never let a cleanup
     # SSH process inherit or consume that pipe while waiting for user input.
     cfg = target_config(target)
@@ -124,6 +121,7 @@ def lease(key, seconds, demo, gpus="0", memory=24, cpu=8, share=False, *, manage
                 raise ValueError(f"{target} 未配置附加目录：{es}")
             if es not in selected_ids:
                 selected_ids.append(es)
+    import secrets
     unit = "gpu-lease-" + secrets.token_hex(8)
     req = dict(target=target, host_cfg=cfg, unit=unit, key=ed25519(key), seconds=seconds, demo=demo, gpus=gpus,
                memory=memory, cpu=cpu, extra_dir_ids=[] if demo else selected_ids,
@@ -240,6 +238,10 @@ def _lan_wildcard_allowed(client_ip: str, bind_ip: str = "") -> bool:
 
 
 async def relay(reader, writer, info, peer):
+    import asyncio
+    import subprocess as sp
+    import platform_compat
+
     proc = None
     up_writer = None
     tasks = []
@@ -293,6 +295,8 @@ async def relay(reader, writer, info, peer):
 
 
 def test_key(path):
+    import subprocess as sp
+
     sp.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", path], check=True)
     return path.with_suffix(".pub").read_text(encoding="utf-8")
 
@@ -422,6 +426,8 @@ Write-Host ("Now run anywhere or in VS Code Remote-SSH: ssh " + $alias)
 
 
 async def serve(info, bind, peer, port, demo=None):
+    import asyncio
+
     pending = set()
 
     def accepted(reader, writer):
@@ -457,6 +463,9 @@ async def serve(info, bind, peer, port, demo=None):
 
 
 def tailnet_addresses(peer):
+    import subprocess as sp
+    import platform_compat
+
     if ipaddress.IPv4Address(peer) not in ipaddress.IPv4Network("100.64.0.0/10"):
         raise ValueError("Expected a Tailscale IPv4 address")
     status = json.loads(sp.check_output([platform_compat.find_exe("tailscale", "tailscale"), "status", "--json"], timeout=10,
@@ -473,6 +482,10 @@ def tailnet_addresses(peer):
 
 
 def main():
+    import argparse
+    import asyncio
+    import tempfile
+
     configured = targets()
     default_target = next(iter(configured), "")
     cli = argparse.ArgumentParser(description=__doc__)

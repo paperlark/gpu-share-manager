@@ -41,6 +41,13 @@ public class Row {
     public bool Closed {get{return State=="已撤销"||State=="已停止"||State=="已到期";}}
     public bool Archived {get{return Closed&&Raw.ContainsKey("archived")&&object.Equals(Raw["archived"],true);}}
     public string Profile {get{return Raw.ContainsKey("profile_id")?(string)Raw["profile_id"]:"";}}
+    string searchText;
+    public bool Matches(string query){
+        if(query.Length==0)return true;
+        // Each state message creates new rows. Reuse the same text across keystrokes.
+        if(searchText==null)searchText=Who+" "+Purpose+" "+Device+" "+Id+" "+Peer+" "+Profile+" "+HostLabel+" "+Target;
+        return searchText.IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0;
+    }
     public bool Reused {get{return Raw.ContainsKey("reused")&&object.Equals(Raw["reused"],true);}}
     public bool HasCode {get{return Raw.ContainsKey("has_code")&&object.Equals(Raw["has_code"],true);}}
     public string CodeShort {get{return S(Raw,"code_short","");}}
@@ -1487,8 +1494,8 @@ public class Desk {
     void Filter(string focus=null){
         string query=Box("Query").Text.Trim();
         Show("SearchHint",query=="");
-        var view=rows.Where(r=>(Radio("All")?(!r.Archived||query!=""):Radio("Past")?r.Closed:!r.Closed)&&
-            (r.Who+" "+r.Purpose+" "+r.Device+" "+r.Id+" "+r.Peer+" "+r.Profile+" "+r.HostLabel+" "+r.Target).IndexOf(query,StringComparison.OrdinalIgnoreCase)>=0).ToList();
+        bool all=Radio("All"),past=Radio("Past");
+        var view=rows.Where(r=>(all?(!r.Archived||query!=""):past?r.Closed:!r.Closed)&&r.Matches(query)).ToList();
         var list=E<ListBox>("Records");
         string id=focus??(selected==null?"":selected.Id);
         filtering=true;
@@ -1497,7 +1504,7 @@ public class Desk {
         if(list.SelectedItem!=null&&focus!=null)list.ScrollIntoView(list.SelectedItem);
         Txt("Counter").Text="授权记录     "+view.Count;
         Show("NoRecords",view.Count==0);
-        Txt("NoRecords").Text=rows.Count==0?"暂无授权记录":rows.All(r=>r.Archived)&&Radio("All")?"过往目录可在“历史”中查看":"没有匹配的记录";
+        Txt("NoRecords").Text=rows.Count==0?"暂无授权记录":rows.All(r=>r.Archived)&&all?"过往目录可在“历史”中查看":"没有匹配的记录";
         Btn("Create").IsEnabled=!busy&&!exiting&&available.Count>0&&!updateForced;
         if(!editing){selected=list.SelectedItem as Row;Details();}
     }

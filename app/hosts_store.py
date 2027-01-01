@@ -1,13 +1,13 @@
 """Portable host registry and local data directory paths (self-contained under <app_root>/data)."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
 import re
-import secrets
-
-import platform_compat
 
 APP_DIR = Path(__file__).resolve().parent.parent
+_snapshot_dir = ContextVar("snapshot_dir", default=None)
 HOST_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 EXTRA_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,23}$")
 SSH_HOST_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -43,8 +43,32 @@ SSH_OPTS = [
 
 
 def data_dir() -> Path:
+    root = _snapshot_dir.get()
+    if root is not None:
+        return root
     override = os.environ.get("GPU_MANAGER_DATA_DIR", "").strip()
     return Path(override).resolve() if override else (APP_DIR / "data")
+
+
+@contextmanager
+def snapshot_directory():
+    """Resolve the data root once per state response, without caching across requests."""
+    token = _snapshot_dir.set(data_dir())
+    try:
+        yield
+    finally:
+        _snapshot_dir.reset(token)
+
+
+def lock_file_nonblocking(fp) -> None:
+    """Acquire an exclusive non-blocking lock on an open file object."""
+    if os.name == "nt":
+        import msvcrt
+        fp.seek(0)
+        msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def tmp_dir() -> Path:
@@ -82,6 +106,9 @@ def load_settings() -> dict:
 
 
 def save_settings(patch: dict) -> dict:
+    import secrets
+    import platform_compat
+
     cur = load_settings()
     if isinstance(patch, dict):
         if "auto_resume" in patch and patch["auto_resume"] is not None:
@@ -347,9 +374,11 @@ def resolve_row_extra_dirs(row: dict, host_cfg: dict) -> list:
     """Resolve the exact list of extra directories attached to a history row (with legacy share compatibility)."""
     if not isinstance(row, dict):
         return []
+    raw = row.get("extra_dirs")
+    if not raw and (isinstance(raw, list) or not row.get("share")):
+        return []
     host_extras = list(host_cfg.get("extra_dirs") or []) if isinstance(host_cfg, dict) else []
     by_id = {str(e["id"]): dict(e) for e in host_extras if isinstance(e, dict) and e.get("id")}
-    raw = row.get("extra_dirs")
     if isinstance(raw, list):
         resolved = []
         seen = set()
@@ -551,6 +580,9 @@ def load_hosts() -> dict:
 
 
 def save_hosts(hosts_map: dict) -> dict:
+    import secrets
+    import platform_compat
+
     normalized = {}
     ports = {}
     for entry in hosts_map.values():
@@ -607,6 +639,9 @@ def next_free_port(hosts_map: dict = None, start: int = 24090) -> int:
 
 def upsert_portable_ssh_entry(alias: str, hostname: str, port: int = 22, user: str = "", identity_file: str = "") -> str:
     """Write or update a Host block in <app>/data/ssh_config so imported non-OpenSSH entries stay portable."""
+    import secrets
+    import platform_compat
+
     if not SSH_HOST_RE.fullmatch(alias):
         raise ValueError("SSH 别名只能包含字母、数字、点、下划线和连字符。")
     hostname = (hostname or "").strip()
@@ -650,6 +685,8 @@ def upsert_portable_ssh_entry(alias: str, hostname: str, port: int = 22, user: s
 
 
 def ssh_base_args(host_cfg: dict) -> list:
+    import platform_compat
+
     args = [platform_compat.find_exe("ssh", "ssh")] + list(SSH_OPTS[1:])
     cfg_path = resolve_ssh_config_path(host_cfg.get("ssh_config") or "")
     if cfg_path:

@@ -96,7 +96,7 @@ class LeaseTests(LocalCase):
             def mock(obj, name, **kw):
                 return stack.enter_context(patch.object(obj, name, **kw))
             mock(asyncio, "start_server", new=listen)
-            engine = leases.easytier_engine
+            import easytier_engine as engine
             mock(engine, "ensure_easytier_installed")
             mock(engine, "pick_relays_for_grant")
             mock(engine, "make_room_config", side_effect=[

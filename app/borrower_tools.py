@@ -1,5 +1,4 @@
 """Borrower-side one-click encrypted connection code importer & native SSH launcher."""
-from concurrent.futures import ThreadPoolExecutor, wait as cf_wait
 import json
 import os
 from pathlib import Path
@@ -9,12 +8,9 @@ import subprocess as sp
 import sys
 import threading
 
-import easytier_engine
+from easytier_config import easytier_status
 import hosts_store
-import link_codec
-import platform_compat
 
-HIDDEN = platform_compat.HIDDEN
 ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 BLOCK_RE = re.compile(r"(?ms)^# >>> GPU-LINK ([A-Za-z0-9][A-Za-z0-9._-]{0,31}) >>>\r?\n(.*?)^# <<< GPU-LINK \1 <<<\r?\n?")
 
@@ -28,6 +24,7 @@ def _tailscale_self():
     if not exe:
         return False, "", "", "未检测到 Tailscale（跨网连接需要；同局域网直连无需安装）"
     try:
+        import platform_compat
         out = sp.check_output([exe, "status", "--json"], stdin=sp.DEVNULL, stderr=sp.PIPE, timeout=8, **platform_compat.sp_kwargs())
         st = json.loads(out.decode("utf-8-sig"))
     except Exception as exc:
@@ -104,9 +101,12 @@ def list_imported_links(include_et_status: bool = False) -> list:
         out.append(info)
     if include_et_status:
         et_items = [x for x in out if x["net_mode"] == "easytier"]
+        if et_items:
+            import easytier_engine
         if len(et_items) == 1:
             et_items[0]["et_status"] = easytier_engine.client_tunnel_status(et_items[0]["alias"])
         elif len(et_items) > 1:
+            from concurrent.futures import ThreadPoolExecutor, wait as cf_wait
             pool = ThreadPoolExecutor(max_workers=min(6, len(et_items)))
             try:
                 fmap = {pool.submit(easytier_engine.client_tunnel_status, it["alias"]): it for it in et_items}
@@ -170,25 +170,31 @@ def _upgrade_managed_forwarding() -> None:
     if not changed:
         return
     try:
+        import platform_compat
         platform_compat.write_private_file(cfg, nxt.encode("utf-8"))
     except OSError:
         pass
 
 
-def borrower_status() -> dict:
+def borrower_status(*, summary=False) -> dict:
     _upgrade_managed_forwarding()
     ts_ok, ts_ip, ts_host, ts_err = _tailscale_self()
-    return {
+    status = {
         "tailscale_ok": ts_ok,
         "tailscale_ip": ts_ip,
         "tailscale_host": ts_host,
         "tailscale_error": ts_err,
-        "easytier": easytier_engine.easytier_status(),
-        "links": list_imported_links(include_et_status=True),
-        "has_vscode": bool(shutil.which("code.cmd") or shutil.which("code")),
-        "has_cursor": bool(shutil.which("cursor.cmd") or shutil.which("cursor")),
-        "has_wt": bool(shutil.which("wt.exe")),
+        "easytier": easytier_status(),
+        "links": list_imported_links(include_et_status=not summary),
     }
+    # CLI status only reports the link count. Avoid probing each tunnel and editor.
+    if not summary:
+        status.update(
+            has_vscode=bool(shutil.which("code.cmd") or shutil.which("code")),
+            has_cursor=bool(shutil.which("cursor.cmd") or shutil.which("cursor")),
+            has_wt=bool(shutil.which("wt.exe")),
+        )
+    return status
 
 
 def _choose_alias(suggested: str, hostname: str, port: int, user: str, host_key_alias: str = "") -> str:
@@ -213,6 +219,8 @@ def _choose_alias(suggested: str, hostname: str, port: int, user: str, host_key_
 
 
 def peek_connect_code(raw_text: str) -> dict:
+    import link_codec
+
     info = link_codec.decode_link(raw_text)
     sug = _choose_alias(info["suggested_alias"], info["hostname"], info["port"], info["user"], info.get("host_key_alias", ""))
     et = info.get("et") or {}
@@ -242,6 +250,10 @@ def _proxy_command_line(alias: str) -> str:
 
 
 def import_connect_code(raw_text: str, alias: str = "") -> dict:
+    import easytier_engine
+    import link_codec
+    import platform_compat
+
     info = link_codec.decode_link(raw_text)
     alias = str(alias or "").strip()
     if not alias:
@@ -379,6 +391,8 @@ def import_connect_code(raw_text: str, alias: str = "") -> dict:
 
 
 def stop_client_tunnel(alias: str) -> dict:
+    import easytier_engine
+
     alias = str(alias or "").strip()
     if not ALIAS_RE.fullmatch(alias):
         raise ValueError("SSH 别名无效。")
@@ -387,6 +401,9 @@ def stop_client_tunnel(alias: str) -> dict:
 
 
 def remove_client_link(alias: str) -> dict:
+    import easytier_engine
+    import platform_compat
+
     alias = str(alias or "").strip()
     if not ALIAS_RE.fullmatch(alias):
         raise ValueError("SSH 别名无效。")
@@ -411,6 +428,8 @@ def remove_client_link(alias: str) -> dict:
 
 
 def test_client_link(alias: str) -> dict:
+    import platform_compat
+
     alias = str(alias or "").strip()
     if not ALIAS_RE.fullmatch(alias):
         raise ValueError("SSH 别名无效。")
@@ -458,6 +477,7 @@ def test_client_link(alias: str) -> dict:
         "spaces": space_lines,
     }
     if is_et:
+        import easytier_engine
         res["et_status"] = easytier_engine.client_tunnel_status(alias)
         res["links"] = list_imported_links(include_et_status=True)
     return res

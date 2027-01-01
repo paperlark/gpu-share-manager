@@ -4,22 +4,21 @@ import re
 import secrets
 import subprocess as sp
 import sys
-import tempfile
 import time
 from pathlib import Path
 
 import hosts_store
-from leases import CLOSED, gateway, validate_unit, data_root
-import platform_compat
+from lease_state import CLOSED, validate_unit, data_root
 
 PAGE = 100
 REMOTE = Path(__file__).with_name('file_probe.py')
 
 
 def emit(kind, **kw):
-    print(json.dumps(dict(kind=kind, **kw), ensure_ascii=True), flush=True)
+    print(json.dumps(dict(kind=kind, **kw), ensure_ascii=True, separators=(",", ":")), flush=True)
 
 
+@hosts_store.snapshot_directory()
 def history():
     rows = {}
     hosts = hosts_store.load_hosts()
@@ -27,6 +26,7 @@ def history():
         file = data_root(target) / "history.json"
         if not file.exists():
             continue
+        origin = hosts_store.workspace_origin(cfg)
         for unit, row in json.loads(file.read_text(encoding="utf-8")).items():
             validate_unit(unit)
             row_target = row.get("target") or target
@@ -36,7 +36,7 @@ def history():
             rows[unit] = dict(
                 unit=unit, target=target, who=row["who"], purpose=row["purpose"],
                 state=row["state"], start=row["created"], extra_dirs=extra_dirs,
-                workspace_origin=row.get("workspace_origin") or hosts_store.workspace_origin(cfg),
+                workspace_origin=row.get("workspace_origin") or origin.copy(),
             )
     return rows
 
@@ -70,6 +70,10 @@ class Inventory:
         self.disk_counts = {}
 
     def query(self, row, stamp=None, target_disk=None):
+        import tempfile
+        from leases import gateway
+        import platform_compat
+
         unit = validate_unit(row['unit'])
         if stamp is not None and not re.fullmatch('[0-9a-f]{64}', stamp):
             raise ValueError('请重新统计文件。')

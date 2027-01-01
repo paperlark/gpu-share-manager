@@ -1,5 +1,4 @@
 """Shared thread-safe service controller backing the cross-platform daemon, CLI, and Web UI."""
-from concurrent.futures import Future, TimeoutError as FutureTimeout
 from functools import partial
 import os
 from pathlib import Path
@@ -7,29 +6,19 @@ import subprocess as sp
 import threading
 import time
 
-import borrower_tools
-import easytier_engine
+from easytier_config import easytier_status, validate_relay_url
 import file_console
 import hosts_store
-from leases import CLOSED, Manager, data_root, describe, edit_host, public_row, refresh_inventory, validate_unit
+from lease_state import CLOSED, attach_managers, describe, load_device_aliases, state_lists, validate_unit
 import monitor_console
 import platform_compat
-from request_info import (
-    check_tailscale_peer,
-    is_generic_peer_host,
-    lan_interfaces,
-    load_device_aliases,
-    save_device_alias,
-    tailscale_devices,
-    validate_lan_pair,
-)
-import ssh_scanner
-import updater
 from version import APP_VERSION, GITHUB_REPO
 
 
 def _confirmed(reply, timeout, operation):
     """只有对应操作完成后才能向 CLI / Web 返回成功。超时不取消仍在执行的远端操作。"""
+    from concurrent.futures import TimeoutError as FutureTimeout
+
     try:
         return reply.result(timeout=timeout)
     except FutureTimeout as exc:
@@ -89,38 +78,8 @@ class ServiceCore:
                 self.recent_errors = self.recent_errors[-30:]
 
     def attach_hosts(self) -> dict:
-        try:
-            hosts = hosts_store.load_hosts()
-        except Exception as exc:
-            self._record_error("读取主机配置 data/hosts.json 失败：" + describe(exc))
-            return {}
         with self._lock:
-            for target in list(hosts):
-                if target in self.managers:
-                    continue
-                root = data_root(target)
-                root.mkdir(parents=True, exist_ok=True)
-                lock = (root / "manager.lock").open("a+b")
-                try:
-                    platform_compat.lock_file_nonblocking(lock)
-                except OSError:
-                    lock.close()
-                    continue
-                try:
-                    manager = Manager(root, target)
-                except Exception as exc:
-                    lock.close()
-                    msg = f"{target} 接管失败，其他主机不受影响：{describe(exc)}"
-                    if self.attach_errors.get(target) != msg:
-                        self.attach_errors[target] = msg
-                        self._record_error(msg)
-                    continue
-                self.attach_errors.pop(target, None)
-                self.locks[target] = lock
-                self.managers[target] = manager
-                if any(r["state"] == "待核实" for r in manager.snapshot().values()):
-                    manager.run_task(manager.recover)
-        return hosts
+            return attach_managers(self.managers, self.locks, self.attach_errors, self._record_error)
 
     def _pump_loop(self):
         retry_at = time.monotonic() + 3.0
@@ -147,101 +106,37 @@ class ServiceCore:
                         self._record_error(f"{manager.target} · [安全拦截] {msg}")
             self._stop.wait(0.12)
 
-    def _find_manager(self, unit: str) -> Manager:
+    def _find_manager(self, unit: str):
         validate_unit(unit)
         with self._lock:
-            matches = [m for m in self.managers.values() if unit in m.snapshot()]
+            matches = [m for m in self.managers.values() if m.has_unit(unit)]
         if len(matches) != 1:
             raise ValueError("找不到唯一的授权记录，请刷新后重试。")
         return matches[0]
 
+    @hosts_store.snapshot_directory()
     def get_state(self) -> dict:
         try:
             hosts = hosts_store.load_hosts()
         except Exception as exc:
             hosts = {}
             self._record_error("读取主机配置失败：" + describe(exc))
-        aliases = load_device_aliases()
-        rows = []
         with self._lock:
-            mgr_items = list(self.managers.items())
+            managers = self.managers.copy()
             errs = list(self.recent_errors[-10:])
-        for target, manager in mgr_items:
-            cfg = hosts.get(target, manager.config)
-            et_live_units = []
-            with manager.guard:
-                snap_items = [(u, dict(r), bool(manager.sessions.get(u) and manager.sessions[u].changing)) for u, r in manager.rows.items()]
-            for unit, row, is_changing in snap_items:
-                if (row.get("net_mode") == "easytier" or row.get("backup_mode") == "easytier") and row.get("state") == "使用中":
-                    et_live_units.append(unit)
-            et_stats_map = {u: manager.get_et_live_stats(u) for u in et_live_units}
-            for unit, row, is_changing in snap_items:
-                public = public_row(row)
-                workspace = row.get("workspace_origin") or cfg
-                pid = str(row.get("peer_id") or "")
-                bpid = str(row.get("ts_backup_peer_id") or "")
-                alias_pid = pid or bpid
-                alias = aliases.get(alias_pid, "").strip()
-                if pid and aliases.get(pid, "").strip():
-                    pa = aliases[pid].strip()
-                    base_dev = str(row.get("device_base") or "").strip()
-                    cur_dev = base_dev or str(public.get("device") or "")
-                    if is_generic_peer_host(cur_dev) or pa.lower() == cur_dev.lower():
-                        public["device"] = pa
-                    elif base_dev or pa.lower() not in cur_dev.lower():
-                        public["device"] = f"{pa} ({cur_dev})"
-                if bpid and aliases.get(bpid, "").strip():
-                    ba = aliases[bpid].strip()
-                    base_bdev = str(row.get("ts_backup_device_base") or "").strip()
-                    cur_bdev = base_bdev or str(public.get("ts_backup_device") or "")
-                    if is_generic_peer_host(cur_bdev) or ba.lower() == cur_bdev.lower():
-                        public["ts_backup_device"] = ba
-                    elif base_bdev or ba.lower() not in cur_bdev.lower():
-                        public["ts_backup_device"] = f"{ba} ({cur_bdev})"
-                public["can_rename_device"] = bool(alias_pid)
-                public["device_alias"] = alias
-                row_extras = hosts_store.resolve_row_extra_dirs(row, cfg)
-                for ed in row_extras:
-                    if "mount" not in ed:
-                        ed["mount"] = hosts_store.extra_dir_sandbox_mount(
-                            ed, cfg.get("home", ""), cfg.get("readonly_binds")
-                        )
-                public.update(
-                    unit=unit,
-                    target=target,
-                    host_label=cfg.get("label", target),
-                    host_home=workspace["home"],
-                    workspace_root=workspace["workspace_root"],
-                    extra_dirs=row_extras,
-                    host_port=cfg.get("port", 24090),
-                    gpu_model=cfg.get("gpu_model", ""),
-                    transport=cfg.get("transport", "ssh"),
-                    changing=is_changing,
-                    et_tunnel=et_stats_map.get(unit),
-                )
-                rows.append(public)
-        rows.sort(key=lambda r: r["created"], reverse=True)
-        host_list = []
-        with self._lock:
-            for hid, cfg in hosts.items():
-                item = dict(cfg)
-                m = self.managers.get(hid)
-                item["available"] = hid in self.managers
-                item["active_count"] = sum(1 for r in m.snapshot().values() if r["state"] not in CLOSED) if m else 0
-                host_list.append(item)
-            avail = list(self.managers)
-            busy = any(m.pending for m in self.managers.values())
+        aliases = load_device_aliases() if managers else {}
+        rows, host_list = state_lists(hosts, managers, aliases, include_transport=True)
         return {
             "rows": rows,
             "hosts": host_list,
-            "available": avail,
-            "busy": busy,
+            "available": list(managers),
+            "busy": any(m.pending for m in managers.values()),
             "data_dir": str(hosts_store.data_dir()),
             "app_version": APP_VERSION,
             "github_repo": GITHUB_REPO,
             "platform": "windows" if platform_compat.IS_WINDOWS else "linux",
             "local_host_supported": platform_compat.IS_LINUX,
-            "easytier": easytier_engine.easytier_status(),
+            "easytier": easytier_status(),
             "settings": self.get_settings(),
             "recent_errors": errs,
         }
@@ -299,12 +194,16 @@ class ServiceCore:
     # ---------------- EasyTier ----------------
 
     def easytier_info(self, refresh: bool = False) -> dict:
+        import easytier_engine
+
         return {
-            "status": easytier_engine.easytier_status(),
+            "status": easytier_status(),
             "relays": easytier_engine.probe_relays(refresh=bool(refresh)),
         }
 
     def easytier_set_config(self, *, custom_relay=None, preferred_relay=None, default_lock_device=None) -> dict:
+        import easytier_engine
+
         cfg = easytier_engine.save_config(
             custom_relay=custom_relay,
             preferred_relay=preferred_relay,
@@ -312,7 +211,7 @@ class ServiceCore:
         )
         return {
             "config": cfg,
-            "status": easytier_engine.easytier_status(),
+            "status": easytier_status(),
             "relays": easytier_engine.probe_relays(refresh=True),
         }
 
@@ -329,6 +228,8 @@ class ServiceCore:
     # ---------------- Peers ----------------
 
     def list_peers(self) -> dict:
+        from request_info import lan_interfaces, tailscale_devices
+
         ts_devs, ts_err = [], ""
         try:
             ts_devs = tailscale_devices()
@@ -342,10 +243,12 @@ class ServiceCore:
         return {"devices": ts_devs, "ts_error": ts_err, "lans": lans}
 
     def set_device_alias(self, peer_id: str, alias: str, unit: str = "") -> dict:
+        from request_info import save_device_alias
+
         pid = str(peer_id or "").strip()
         if not pid and unit:
             mgr = self._find_manager(str(unit).strip())
-            r_snap = mgr.snapshot().get(str(unit).strip(), {})
+            r_snap = mgr.snapshot_row(str(unit).strip()) or {}
             pid = str(r_snap.get("peer_id") or r_snap.get("ts_backup_peer_id") or "").strip()
         if not pid:
             raise ValueError("该授权未绑定可设置别名的 Tailscale 设备。")
@@ -366,17 +269,25 @@ class ServiceCore:
         return info
 
     def list_remote_dirs(self, ssh_host: str, prefix: str = "/", ssh_config: str = "", transport: str = "ssh") -> dict:
+        import ssh_scanner
+
         return ssh_scanner.complete_remote_dirs(ssh_host, prefix, ssh_config, transport=transport)
 
     # ---------------- Hosts ----------------
 
     def scan_ssh(self, extra_files=None) -> dict:
+        import ssh_scanner
+
         return ssh_scanner.scan_ssh_configs(extra_files=extra_files or [])
 
     def probe_host(self, ssh_host: str, ssh_config: str = "") -> dict:
+        import ssh_scanner
+
         return ssh_scanner.probe_ssh_host(ssh_host, ssh_config)
 
     def probe_local_host(self, host_id: str = "") -> dict:
+        import ssh_scanner
+
         return ssh_scanner.probe_local_host(host_id)
 
     def import_ssh_entry(self, alias: str, hostname: str, port: int = 22, user: str = "", identity_file: str = "") -> dict:
@@ -384,6 +295,8 @@ class ServiceCore:
         return {"ssh_host": alias, "ssh_config": cfg_ref}
 
     def save_host(self, raw_host: dict) -> dict:
+        from leases import edit_host
+
         normalized = hosts_store.normalize_host(raw_host)
         hid = normalized["id"]
         with self._lock:
@@ -392,6 +305,8 @@ class ServiceCore:
         return {"id": hid, "host": normalized, "state": self.get_state()}
 
     def delete_host(self, hid: str) -> dict:
+        from leases import edit_host
+
         hid = hosts_store.validate_host_id(str(hid or ""))
         with self._lock:
             edit_host(hid, None, self.managers.get(hid))
@@ -404,6 +319,9 @@ class ServiceCore:
         return {"id": hid, "state": self.get_state()}
 
     def refresh_host_gpus(self, hid: str) -> dict:
+        import ssh_scanner
+        from leases import refresh_inventory
+
         cfg = hosts_store.get_host(hid)
         if hosts_store.is_local_host(cfg):
             probed = ssh_scanner.probe_local_host(hid)
@@ -422,6 +340,8 @@ class ServiceCore:
     # ---------------- Leases ----------------
 
     def grant_direct(self, data: dict, *, wait_live: bool = True, timeout: float = 45.0) -> dict:
+        from request_info import check_tailscale_peer, validate_lan_pair
+
         target = str(data.get("target") or "").strip()
         with self._lock:
             if target not in self.managers:
@@ -468,7 +388,7 @@ class ServiceCore:
                 validate_lan_pair(lan_bind, peer_ip)
         elif net_mode == "easytier":
             if et_relay and et_relay != "auto":
-                easytier_engine.validate_relay_url(et_relay)
+                validate_relay_url(et_relay)
         elif net_mode == "lan":
             lan_bind, peer_ip = validate_lan_pair(lan_bind, peer_ip)
         else:
@@ -479,6 +399,7 @@ class ServiceCore:
                 who = resolve_peer_label(peer_node, ts_st, fallback_who=peer_ip)[:32]
 
         # 开通线程在整个租期内保持运行，连接可用时就应答本次请求。
+        from concurrent.futures import Future
         started = Future()
         manager.run_task(
             partial(
@@ -534,7 +455,7 @@ class ServiceCore:
 
     def revoke(self, unit: str, delete: bool = False, *, wait: bool = True) -> dict:
         mgr = self._find_manager(unit)
-        snap = mgr.snapshot().get(unit)
+        snap = mgr.snapshot_row(unit)
         if not snap:
             raise ValueError("找不到该授权记录。")
         if delete and snap["state"] in CLOSED:
@@ -617,24 +538,32 @@ class ServiceCore:
     # ---------------- Borrower ----------------
 
     def borrower_status(self) -> dict:
+        import borrower_tools
         return borrower_tools.borrower_status()
 
     def borrower_peek(self, code: str) -> dict:
+        import borrower_tools
         return borrower_tools.peek_connect_code(code)
 
     def borrower_import(self, code: str, alias: str = "") -> dict:
+        import borrower_tools
         return borrower_tools.import_connect_code(code, alias)
 
     def borrower_remove(self, alias: str) -> dict:
+        import borrower_tools
         return borrower_tools.remove_client_link(alias)
 
     def borrower_test(self, alias: str) -> dict:
+        import borrower_tools
         return borrower_tools.test_client_link(alias)
 
     def borrower_stop_tunnel(self, alias: str) -> dict:
+        import borrower_tools
         return borrower_tools.stop_client_tunnel(alias)
 
     # ---------------- Updates ----------------
 
     def check_update(self) -> dict:
+        import updater
+
         return updater.check_for_update()

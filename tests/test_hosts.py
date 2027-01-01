@@ -1,12 +1,15 @@
 from contextlib import redirect_stdout
 import io
 import json
+import os
 from unittest.mock import patch
 
 from support import LocalCase
 import cli
+import easytier_config
 import file_console
 import hosts_store
+import lease_state
 import leases
 import platform_compat
 import ssh_scanner
@@ -37,6 +40,87 @@ class HostTests(LocalCase):
         self.assertEqual(len(attempts), 2)
         self.assertIn(UNIT, json.loads(self.mgr.path.read_text(encoding="utf-8")))
 
+    def test_shared_state_uses_one_snapshot_and_keeps_private_fields_off_both_lists(self):
+        self.add_manager()
+        self.record("使用中")
+        self.mgr.update(UNIT, net_mode="easytier", peer_id="p", device="device-of-shared-to-user",
+                        ts_backup_peer_id="backup", ts_backup_device="other", sealed_code="private",
+                        workspace_origin=dict(home="/old", workspace_root="/old/work"))
+        aliases = {"p": "甲", "backup": "乙"}
+        hosts = hosts_store.load_hosts()
+        hosts["other"] = dict(self.host, id="other")
+        with patch.object(self.mgr, "snapshot", side_effect=AssertionError("duplicate snapshot")), \
+                patch.object(self.mgr, "get_et_live_stats", return_value={"label": "up"}) as stats:
+            for web in (True, False):
+                rows, items = lease_state.state_lists(hosts, self.core.managers, aliases, include_transport=web)
+                self.assertEqual([(h["available"], h["active_count"]) for h in items], [(True, 1), (False, 0)])
+                row, = rows
+                self.assertTrue(set(row).isdisjoint(lease_state._PRIVATE_FIELDS))
+                self.assertEqual((row["device"], row["ts_backup_device"]), ("甲", "乙 (other)"))
+                self.assertEqual(row["workspace_root"], "/old/work")
+                self.assertEqual(row["et_tunnel"], {"label": "up"})
+                self.assertEqual("transport" in row, web)
+            self.assertEqual(stats.call_count, 2)
+        self.assertEqual(self.mgr.rows[UNIT]["sealed_code"], "private")
+        self.assertEqual(self.mgr.rows[UNIT]["peer_id"], "p")
+        self.mgr.update(UNIT, state="已停止")
+        self.assertEqual(self.core.get_state()["hosts"][0]["active_count"], 0)
+
+    def test_status_path_cache_tracks_install_and_never_controls_launch(self):
+        folder = self.root / "bin"
+        folder.mkdir()
+        with patch.dict(os.environ, PATH=str(folder)), \
+                patch.object(hosts_store, "APP_DIR", self.root), \
+                patch.object(easytier_config, "_system_binaries", wraps=easytier_config._system_binaries) as lookup:
+            self.assertFalse(easytier_config.easytier_status()["ready"])
+            self.assertFalse(easytier_config.easytier_status()["ready"])
+            if os.name == "nt":
+                self.assertEqual(lookup.call_count, 1)
+            calls = lookup.call_count
+            easytier_config.find_easytier_binaries()
+            self.assertEqual(lookup.call_count, calls + 1)
+            core = folder / easytier_config._binary_names()[0]
+            core.touch(mode=0o755)
+            os.utime(folder, (1_700_000_000, 1_700_000_000))
+            self.assertEqual(easytier_config.easytier_status()["source"], "system")
+            core.unlink()
+            os.utime(folder, (1_700_000_000, 1_700_000_000))
+            self.assertFalse(easytier_config.easytier_status()["ready"])
+            (hosts_store.data_dir() / "easytier").mkdir(parents=True)
+            (hosts_store.data_dir() / "easytier" / core.name).touch()
+            self.assertEqual(easytier_config.easytier_status()["source"], "data")
+
+    def test_fast_platform_hint_is_only_used_for_display(self):
+        with patch.object(os, "name", "nt"), \
+                patch.dict(os.environ, PROCESSOR_ARCHITEW6432="AMD64", PROCESSOR_ARCHITECTURE="x86"), \
+                patch("platform.machine", return_value="ARM64") as probe:
+            self.assertEqual(easytier_config.current_platform_key(for_display=True), ("windows", "x86_64"))
+            probe.assert_not_called()
+            self.assertEqual(easytier_config.current_platform_key(), ("windows", "aarch64"))
+            probe.assert_called_once_with()
+            os.environ.pop("PROCESSOR_ARCHITEW6432")
+            os.environ.pop("PROCESSOR_ARCHITECTURE")
+            self.assertEqual(easytier_config.current_platform_key(for_display=True), ("windows", "aarch64"))
+
+    def test_snapshot_directory_is_scoped_to_each_request(self):
+        with patch.dict(os.environ, GPU_MANAGER_DATA_DIR=str(self.root / "new")):
+            self.assertEqual(self.core.get_state()["data_dir"], str(self.root / "new"))
+        self.assertEqual(self.core.get_state()["data_dir"], str(self.root / "data"))
+
+    def test_lookup_does_not_copy_the_entire_lease_history(self):
+        self.add_manager()
+        self.record()
+        with patch.object(self.mgr, "snapshot", side_effect=AssertionError("full history copy")):
+            self.assertIs(self.core._find_manager(UNIT), self.mgr)
+            detached = self.mgr.snapshot_row(UNIT)
+            detached["state"] = "使用中"
+            self.assertEqual(self.mgr.snapshot_row(UNIT, required=True)["state"], "已停止")
+            self.assertIsNone(self.mgr.snapshot_row("gpu-lease-bbbbbbbbbbbbbbbb"))
+            with self.assertRaises(KeyError):
+                self.mgr.snapshot_row("gpu-lease-bbbbbbbbbbbbbbbb", required=True)
+            with self.assertRaises(ValueError):
+                self.core._find_manager("gpu-lease-bbbbbbbbbbbbbbbb")
+
     def test_persistent_write_failure_keeps_last_good_state(self):
         self.add_manager()
         self.record()
@@ -49,8 +133,9 @@ class HostTests(LocalCase):
     def test_cli_does_not_write_before_daemon_accepts(self):
         self.add_manager()
         self.record("使用中")
-        def request(method, path, payload):
+        def request(method, path, payload, *, info):
             self.assertEqual(path, "/api/hosts/save")
+            self.assertEqual(info["port"], 24088)
             return self.core.save_host(payload["host"])
         with patch.object(cli.daemon_mod, "probe_daemon", return_value={"port": 24088}), \
                 patch.object(cli.daemon_mod, "daemon_request", side_effect=request), \

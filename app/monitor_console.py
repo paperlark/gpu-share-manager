@@ -1,25 +1,18 @@
 """Built-in real-time GPU monitor + local rolling history for both Provider hosts and Borrower SSH links."""
-import base64
+from bisect import bisect_left
 from collections import deque
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
 import re
-import sqlite3
-import subprocess as sp
 import sys
 import threading
 import time
-import zlib
 
-import borrower_tools
 import hosts_store
-from leases import gateway
-import platform_compat
 
-HIDDEN = platform_compat.HIDDEN
 SAFE_KEY_RE = re.compile(r"[^A-Za-z0-9._-]+")
 MAX_HISTORY_AGE_SEC = 30 * 86400
 BLOCK_SECONDS = 300
@@ -206,7 +199,7 @@ def run_report(params):
 
 
 def emit(kind, **kw):
-    print(json.dumps(dict(kind=kind, **kw), ensure_ascii=True), flush=True)
+    print(json.dumps(dict(kind=kind, **kw), ensure_ascii=True, separators=(",", ":")), flush=True)
 
 
 def _num(v) -> float:
@@ -231,7 +224,7 @@ def _history_lock(path):
         deadline = time.monotonic() + 2
         while True:
             try:
-                platform_compat.lock_file_nonblocking(fp)
+                hosts_store.lock_file_nonblocking(fp)
                 break
             except OSError:
                 if time.monotonic() >= deadline:
@@ -240,23 +233,45 @@ def _history_lock(path):
         yield
 
 
-def _read_records(path):
+def _valid_card(card):
+    return (isinstance(card, dict) and isinstance(card.get("i"), int) and isinstance(card.get("u"), int)
+            and isinstance(card.get("m"), int) and isinstance(card.get("mt"), int))
+
+
+def _import_legacy(db, path, cutoff, dirty):
+    # Keep the file lock only while taking a snapshot of the legacy file.
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with _history_lock(path):
+            text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
-        return []
-    records = []
-    for line in lines:
-        try:
-            obj = json.loads(line)
-            if (isinstance(obj, dict) and isinstance(obj.get("t"), (int, float))
-                    and isinstance(obj.get("gpus"), list) and obj["gpus"]
-                    and all(isinstance(g, dict) and all(isinstance(g.get(k), int) for k in ("i","u","m","mt"))
-                            for g in obj["gpus"])):
-                records.append(obj)
-        except ValueError:
-            continue
-    return records
+        return
+    empty = not db.execute("SELECT 1 FROM samples UNION ALL SELECT 1 FROM blocks LIMIT 1").fetchone()
+
+    def inserted():
+        last = None
+        decode = json.JSONDecoder().decode
+        cursor = db.cursor()
+        for line in text.splitlines():
+            try:
+                obj = decode(line)
+            except ValueError:
+                continue
+            if not (isinstance(obj, dict) and isinstance(obj.get("t"), (int, float))
+                    and obj["t"] >= cutoff and isinstance(obj.get("gpus"), list) and obj["gpus"]
+                    and all(map(_valid_card, obj["gpus"]))):
+                continue
+            t = obj["t"]
+            if not cursor.execute("INSERT OR IGNORE INTO samples VALUES (?,?)", (t, line)).rowcount:
+                continue
+            # First import is normally ordered. Feed validated readings straight
+            # into the block builder. Backfills need the complete block from SQL.
+            if empty and (last is None or t > last):
+                last = t
+                yield obj
+            else:
+                dirty.add(int(t // BLOCK_SECONDS))
+
+    db.executemany("INSERT INTO blocks VALUES (?,?)", map(_encode, _buckets(inserted())))
 
 
 def _gap(left, right):
@@ -270,15 +285,26 @@ def _combine(group):
     first, last = group[0], group[-1]
     gpus = []
     for cards in zip(*(r["gpus"] for r in group)):
-        u = max(range(len(cards)), key=lambda i: cards[i]["u"])
-        m = max(range(len(cards)), key=lambda i: cards[i]["m"])
+        # One pass, retaining the first sample on ties for both timestamps.
+        u = m = total = idle = 0
+        max_tp = max_pw = None
+        for i, g in enumerate(cards):
+            if g["u"] > cards[u]["u"]:
+                u = i
+            if g["m"] > cards[m]["m"]:
+                m = i
+            total += g.get("sum_u", g["u"])
+            idle += g.get("idle", g["u"] < 5)
+            tp = g.get("max_tp", g.get("tp", 0))
+            pw = g.get("max_pw", g.get("pw", 0))
+            if max_tp is None or tp > max_tp:
+                max_tp = tp
+            if max_pw is None or pw > max_pw:
+                max_pw = pw
         gpus.append(dict(cards[u], m=cards[m]["m"], mt=cards[m]["mt"],
                          peak_t=cards[u].get("peak_t", group[u]["t"]),
                          mem_t=cards[m].get("mem_t", group[m]["t"]),
-                         sum_u=sum(g.get("sum_u", g["u"]) for g in cards),
-                         idle=sum(g.get("idle", int(g["u"] < 5)) for g in cards),
-                         max_tp=max(g.get("max_tp", g.get("tp", 0)) for g in cards),
-                         max_pw=max(g.get("max_pw", g.get("pw", 0)) for g in cards)))
+                         sum_u=total, idle=idle, max_tp=max_tp, max_pw=max_pw))
     return dict(t=last["t"], start=first.get("start", first["t"]),
                 n=sum(r.get("n", 1) for r in group), gpus=gpus)
 
@@ -287,15 +313,22 @@ def _buckets(records, width=BLOCK_SECONDS):
     # Never join a missing interval, or different sets of assigned devices.
     group = []
     for r in records:
-        if group:
-            prev = group[-1]
-            full = int(prev["t"] // width) != int(r["t"] // width)
-            if full or _gap(prev, r) or [g["i"] for g in prev["gpus"]] != [g["i"] for g in r["gpus"]]:
-                yield _combine(group)
-                group = []
+        bucket = int(r["t"] // width)
+        devices = [g["i"] for g in r["gpus"]]
+        if group and (bucket != last_bucket or _gap(group[-1], r) or devices != last_devices):
+            yield _combine(group)
+            group = []
+        last_bucket, last_devices = bucket, devices
         group.append(r)
     if group:
         yield _combine(group)
+
+
+def _chart_width(count, span):
+    if count <= CHART_COLUMNS:
+        return 0
+    return next((w for w in (5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
+                 if w * CHART_COLUMNS >= span), 7200)
 
 
 def _window(records, window_sec):
@@ -303,11 +336,12 @@ def _window(records, window_sec):
     visible = [r for r in records if r["t"] >= cutoff]
     if not visible:
         return []
-    if len(visible) > CHART_COLUMNS:
-        span = visible[-1]["t"] - visible[0]["t"]
-        width = next((w for w in (5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600)
-                      if w * CHART_COLUMNS >= span), 7200)
-        visible = list(_buckets(visible, width))
+    return _chart(records, visible, _chart_width(len(visible), visible[-1]["t"] - visible[0]["t"]))
+
+
+def _chart(records, visible, width):
+    if width:
+        visible = _buckets(visible, width)
 
     # Calculate before chart bucketing, including the part of the rolling window
     # before the left edge. A break in sampling starts a new series.
@@ -321,7 +355,9 @@ def _window(records, window_sec):
                 continue
             for g in r["gpus"]:
                 idx = g["i"]
-                q = queues.setdefault(idx, deque())
+                q = queues.get(idx)
+                if q is None:
+                    q = queues[idx] = deque()
                 if q and (q[-1][3] != pos - 1 or r.get("start", r["t"]) - q[-1][0] > GAP_SECONDS):
                     q.clear()
                 total, count = totals[idx] if q else (0, 0)
@@ -361,6 +397,8 @@ def _database(path, sample=None):
 
 @contextmanager
 def _open_history(path, sample):
+    import sqlite3
+
     # The original JSONL stays in place. If an older process is still sampling,
     # import its new lines without counting the same timestamp twice.
     db = sqlite3.connect(path.with_suffix(".sqlite3"), timeout=12)
@@ -375,10 +413,7 @@ def _open_history(path, sample):
         if path.is_file():
             stamp = path.stat().st_mtime_ns
             if db.execute("SELECT mtime FROM legacy").fetchone() != (stamp,):
-                with _history_lock(path):
-                    old = [r for r in _read_records(path) if r["t"] >= cutoff]
-                db.executemany("INSERT OR IGNORE INTO samples VALUES (?,?)", map(_encode, old))
-                dirty.update(int(r["t"] // BLOCK_SECONDS) for r in old)
+                _import_legacy(db, path, cutoff, dirty)
                 db.execute("DELETE FROM legacy")
                 db.execute("INSERT INTO legacy VALUES (?)", (stamp,))
         if sample and sample["t"] >= cutoff:
@@ -398,24 +433,113 @@ def _open_history(path, sample):
         db.close()
 
 
-def _hourly(records):
-    """Local day and hour, by GPU. No process names, account details or paths."""
+def _hourly(records, stamps):
+    """Aggregate by local calendar hour, including repeated hours at DST transitions."""
     hours = {}
-    for row in records:
-        stamp = time.strftime("%Y-%m-%d %H", time.localtime(row["t"]))
+    for row, stamp in zip(records, stamps):
         hour = hours.setdefault(stamp, {})
         n = row.get("n", 1)
         for g in row["gpus"]:
-            item = hour.setdefault(g["i"], dict(i=g["i"], n=0, total=0, peak=0, idle=0, mem=0))
+            idx = g["i"]
+            item = hour.get(idx)
+            if item is None:
+                item = hour[idx] = dict(i=idx, n=0, total=0, peak=0, idle=0, mem=0)
             item["n"] += n
             item["total"] += g.get("sum_u", g["u"])
-            item["peak"] = max(item["peak"], g["u"])
-            item["idle"] += g.get("idle", int(g["u"] < 5))
-            item["mem"] = max(item["mem"], g["m"])
-    return [dict(stamp=k, gpus=list(v.values())) for k, v in hours.items()]
+            if g["u"] > item["peak"]:
+                item["peak"] = g["u"]
+            item["idle"] += g.get("idle", g["u"] < 5)
+            if g["m"] > item["mem"]:
+                item["mem"] = g["m"]
+    return hours
+
+
+def _local_hours(rows):
+    from datetime import datetime
+    from math import floor
+
+    # Use the local calendar (including DST) without building a struct_time
+    # for every block. Drop fractions before datetime rounds to microseconds.
+    dates = (datetime.fromtimestamp(floor(t)) for t, _ in rows)
+    return tuple((d.year, d.month, d.day, d.hour) for d in dates)
+
+
+# Two hours is a multiple of every chart width. Group five-minute blocks by
+# day and raw readings by two hours, so new samples only invalidate the edges.
+@lru_cache(maxsize=64)
+def _section(payloads, prefix, first, width, stamps):
+    # Decode each section in one pass, sharing repeated JSON field names.
+    records = json.loads("[" + ",".join(prefix + payloads) + "]")
+    hours = _hourly(records[len(prefix):], stamps) if stamps else {}
+    points = []
+    if first < len(payloads):
+        points = _chart(records, records[len(prefix) + first:], width)
+    return points, hours
+
+
+def _copy_point(row, *, card=False):
+    # Ordinary readings are flat except for the GPU list. Legacy metadata can
+    # contain arbitrary JSON containers and must also be detached from the cache.
+    result = row.copy()
+    for key, value in row.items():
+        if not card and key == "gpus":
+            result[key] = [_copy_point(g, card=True) for g in value]
+        elif isinstance(value, (list, dict)):
+            from copy import deepcopy
+            result[key] = deepcopy(value)
+    return result
+
+
+def _merge_hours(hours, part):
+    # Local hours can straddle UTC section boundaries, e.g. in half-hour zones.
+    for stamp, cards in part.items():
+        hour = hours.setdefault(stamp, {})
+        for idx, card in cards.items():
+            if idx not in hour:
+                hour[idx] = card.copy()
+            else:
+                item = hour[idx]
+                for key in ("n", "total", "idle"):
+                    item[key] += card[key]
+                for key in ("peak", "mem"):
+                    item[key] = max(item[key], card[key])
+
+
+def _series(rows, cutoff, *, blocks, include_hours):
+    """Reuse only exact SQLite payloads. Other processes may write or backfill at any time."""
+    size = 86400 if blocks else 7200
+    start = bisect_left(rows, (cutoff,)) if cutoff is not None else len(rows)
+    width = _chart_width(len(rows) - start, rows[-1][0] - rows[start][0]) if start < len(rows) else 0
+    chart, hours = [], {}
+    left = 0
+    while left < len(rows):
+        boundary = (int(rows[left][0] // size) + 1) * size
+        right = bisect_left(rows, (boundary,), left + 1)
+        first = min(right, max(start, left))
+        # Include the entire rolling window before each section, not just its last chart point.
+        before = bisect_left(rows, (rows[first][0] - ROLLING_SECONDS,), 0, left) if first < right else left
+        prefix = tuple(p for _, p in rows[before:left])
+        section = rows[left:right]
+        payloads = tuple(p for _, p in section)
+        stamps = _local_hours(section) if include_hours else ()
+        # Avoid retaining unusually dense imports or very large GPU arrays.
+        cacheable = sum(map(len, payloads)) + sum(map(len, prefix)) <= 1024 * 1024
+        summarize = _section if cacheable else _section.__wrapped__
+        points, local_hours = summarize(payloads, prefix, first - left, width, stamps)
+        if points:
+            if cacheable:
+                points = [_copy_point(point) for point in points]
+            points[0]["gap"] = bool(chart and _gap(chart[-1], points[0]))
+            chart.extend(points)
+        _merge_hours(hours, local_hours)
+        left = right
+    return chart, [dict(stamp=f"{y:04}-{m:02}-{d:02} {h:02}", gpus=list(cards.values()))
+                   for (y, m, d, h), cards in hours.items()]
 
 
 def history_view(source_kind, target, window_sec=3600, sample=None, *, include_hours=True):
+    import sqlite3
+
     window = min(window_sec, MAX_HISTORY_AGE_SEC) if window_sec > 0 else MAX_HISTORY_AGE_SEC
     result = {"history": [], "hours": []}
     try:
@@ -423,21 +547,22 @@ def history_view(source_kind, target, window_sec=3600, sample=None, *, include_h
         if not sample and not path.exists() and not path.with_suffix(".sqlite3").exists():
             return result
         with _database(path, sample) as db:
+            # Map the existing SQLite pages for this read only, after the write transaction.
+            db.execute("PRAGMA mmap_size=134217728").fetchone()
             now = time.time()
             since = now - window - ROLLING_SECONDS
             blocks = []
             if include_hours or window > 86400:
                 start = min(since, now - 7*86400) if include_hours else since
-                blocks = [json.loads(p) for p, in db.execute(
-                    "SELECT payload FROM blocks WHERE t>=? ORDER BY t", (start,))]
-            if window > 86400:
-                records = [r for r in blocks if r["t"] >= since]
-            else:
-                records = [json.loads(p) for p, in db.execute(
-                    "SELECT payload FROM samples WHERE t>=? ORDER BY t", (since,))]
-        result["history"] = _window(records, window)
-        if include_hours:
-            result["hours"] = _hourly(blocks)
+                blocks = db.execute("SELECT t,payload FROM blocks WHERE t>=? ORDER BY t", (start,)).fetchall()
+            if window <= 86400:
+                samples = db.execute("SELECT t,payload FROM samples WHERE t>=? ORDER BY t", (since,)).fetchall()
+        cutoff = now - window
+        if blocks:
+            result["history"], result["hours"] = _series(
+                blocks, cutoff if window > 86400 else None, blocks=True, include_hours=include_hours)
+        if window <= 86400:
+            result["history"], _ = _series(samples, cutoff, blocks=False, include_hours=False)
     except (OSError, sqlite3.Error):
         result["storage_error"] = "本地监控记录暂时不可用，请检查数据目录和磁盘空间。"
         if sample:
@@ -462,6 +587,10 @@ def _load_history_only(source_kind, target, window_sec=3600):
 
 
 def _read_host(target: str, metrics_only: bool) -> dict:
+    import subprocess as sp
+    from leases import gateway
+    import platform_compat
+
     cfg = hosts_store.get_host(target)
     report_dir = cfg.get("monitor_dir") or ""
     script = REMOTE_HOST_LIVE + (
@@ -529,6 +658,10 @@ def _parse_proc_etimes(text: str) -> dict:
 
 
 def _read_link(alias: str, metrics_only: bool) -> dict:
+    import subprocess as sp
+    import borrower_tools
+    import platform_compat
+
     alias = str(alias or "").strip()
     if not borrower_tools.ALIAS_RE.fullmatch(alias):
         raise ValueError("SSH 别名无效。")
@@ -663,6 +796,8 @@ def sample_link_live(alias: str, window_sec: int = 3600) -> dict:
 
 
 def _link_ready(alias, is_et):
+    import borrower_tools
+
     # Import alone must not claim a device lock or create a borrower's workspace.
     link_dir = borrower_tools._ssh_dir() / "gpu-links" / alias
     try:
@@ -677,6 +812,8 @@ def _link_ready(alias, is_et):
 
 
 def _background_targets():
+    import borrower_tools
+
     paused_file = hosts_store.data_dir() / "monitor" / "paused.txt"
     try:
         paused = {s.strip().casefold() for s in paused_file.read_text(encoding="utf-8-sig").splitlines()}
@@ -721,7 +858,7 @@ class BackgroundMonitor:
             try:
                 directory.mkdir(parents=True, exist_ok=True)
                 with (directory / "sampler.lock").open("a+b") as lock:
-                    platform_compat.lock_file_nonblocking(lock)
+                    hosts_store.lock_file_nonblocking(lock)
                     self._collect()
             except OSError:
                 self._stop.wait(5)
@@ -740,6 +877,8 @@ class BackgroundMonitor:
                 pass
 
     def _collect(self):
+        from concurrent.futures import ThreadPoolExecutor
+
         due, failures, running = {}, {}, {}
         pool = ThreadPoolExecutor(max_workers=MAX_BACKGROUND_WORKERS, thread_name_prefix="gpu-sample")
         try:
@@ -784,6 +923,12 @@ class BackgroundMonitor:
 
 
 def fetch_external_report(target: str, regen: bool = False, days: int = 7, seq: int = 0):
+    import base64
+    import subprocess as sp
+    import zlib
+    from leases import gateway
+    import platform_compat
+
     cfg = hosts_store.get_host(target)
     if type(regen) is not bool or type(days) is not int or days not in (0, 7, 30):
         raise ValueError("报告参数无效。")
@@ -867,10 +1012,14 @@ def main():
                 fetch_external_report(target, bool(data.get("regen", False)), int(data.get("days", 7)), seq)
             else:
                 raise ValueError("不支持的监控操作。")
-        except sp.TimeoutExpired:
-            emit("error", seq=seq, target=target, text="读取显卡监控超时，请检查网络或确认授权在线后重试。")
-        except (KeyError, ValueError, OSError, sp.SubprocessError) as exc:
-            msg = str(exc)[:220] if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else "无法获取显卡状态，请检查 SSH 连接。"
+        except Exception as exc:
+            import subprocess as sp
+            if isinstance(exc, sp.TimeoutExpired):
+                msg = "读取显卡监控超时，请检查网络或确认授权在线后重试。"
+            elif isinstance(exc, (KeyError, ValueError, OSError, sp.SubprocessError)):
+                msg = str(exc)[:220] if isinstance(exc, ValueError) and not isinstance(exc, json.JSONDecodeError) else "无法获取显卡状态，请检查 SSH 连接。"
+            else:
+                raise
             emit("error", seq=seq, target=target, text=msg)
 
 

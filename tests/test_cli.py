@@ -4,13 +4,17 @@ import json
 import unittest
 import shutil
 import subprocess
+import sys
+import threading
 from unittest.mock import patch
 
 from support import LocalCase
 import borrower_tools
 import cli
+import daemon
 import link_codec
 import platform_compat
+import relay_check
 
 
 class CliTests(LocalCase):
@@ -31,8 +35,110 @@ class CliTests(LocalCase):
             alias = borrower_tools._choose_alias("Gpu-Lab", "192.168.1.20", 24090, "tester", "test")
         self.assertEqual(alias, "Gpu-Lab-2")
 
+    def test_read_only_commands_do_not_load_server_or_gateway(self):
+        # 进程隔离，避免测试框架预先加载的模块影响断言。耗时由基准单独测量。
+        script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import cli
+for args in (['version'], ['host', 'list'], ['list'], ['daemon', 'status'], ['easytier', 'status']):
+    cli.main(args + ['--json'])
+heavy = {'daemon', 'service_core', 'leases', 'monitor_console', 'easytier_engine', 'updater'}
+assert not heavy.intersection(sys.modules), heavy.intersection(sys.modules)
+"""
+        subprocess.run([sys.executable, "-IB", "-X", "utf8", "-c", script, str(cli.APP_DIR)],
+                       stdout=subprocess.PIPE, check=True, timeout=20)
+
+    def start_local_server(self):
+        server = daemon.LocalDaemonServer()
+        with patch("socket.getfqdn", side_effect=AssertionError("unexpected DNS lookup")):
+            server.httpd = daemon._bind_loopback(0, server._make_handler())
+        server.port = server.httpd.server_port
+        threading.Thread(target=server.httpd.serve_forever, args=(0.05,), daemon=True).start()
+        self.addCleanup(server.stop)
+        return server
+
+    def test_busy_daemon_port_falls_back_to_an_os_assigned_loopback_port(self):
+        with patch.object(daemon, "LoopbackHTTPServer", side_effect=[OSError(), "bound"]) as bind:
+            self.assertEqual(daemon._bind_loopback(24088, None), "bound")
+        self.assertEqual([call.args[0] for call in bind.call_args_list],
+                         [("127.0.0.1", 24088), ("127.0.0.1", 0)])
+
+    def test_online_list_uses_one_authenticated_probe(self):
+        server = self.start_local_server()
+        info = dict(port=server.port, token=server.token)
+        with patch.object(cli.daemon_mod, "read_daemon_info", return_value=info) as read, \
+                redirect_stdout(io.StringIO()) as output:
+            cli.main(["list", "--json"])
+        self.assertEqual(json.loads(output.getvalue()), [])
+        read.assert_called_once_with()
+        result = cli.daemon_mod.daemon_request("POST", "/api/settings", {"auto_resume": True}, info=info)
+        self.assertTrue(result["settings"]["auto_resume"])
+        with self.assertRaisesRegex(RuntimeError, "未授权"):
+            cli.daemon_mod.daemon_request("GET", "/api/state", info=dict(info, token="invalid"))
+
+    def test_conditional_state_checks_auth_and_observes_settings_changes(self):
+        from http.client import HTTPConnection
+
+        server = self.start_local_server()
+        conn = HTTPConnection("127.0.0.1", server.port, timeout=5)
+        self.addCleanup(conn.close)
+
+        def state(headers):
+            conn.request("GET", "/api/state", headers=headers)
+            with conn.getresponse() as resp:
+                return resp.status, resp.getheader("ETag"), resp.read()
+
+        headers = {"X-GPU-Token": server.token}
+        code, tag, body = state(headers)
+        self.assertEqual(code, 200)
+        self.assertTrue(tag)
+        self.assertFalse(json.loads(body)["settings"]["auto_resume"])
+        headers["If-None-Match"] = tag
+        self.assertEqual(state(headers), (304, tag, b""))
+        self.assertEqual(state({"If-None-Match": tag})[0], 401)
+        server.core.update_settings({"auto_resume": True})
+        code, new_tag, body = state(headers)
+        self.assertEqual(code, 200)
+        self.assertNotEqual(tag, new_tag)
+        self.assertTrue(json.loads(body)["settings"]["auto_resume"])
+
+    def test_immediate_operations_reuse_the_confirmed_daemon(self):
+        info = {"port": 24088}
+        commands = [
+            (["host", "remove", "lab"], "/api/hosts/delete"),
+            (["code", "gpu-lease-aaaaaaaaaaaaaaaa"], "/api/leases/code"),
+            (["files", "list"], "/api/files/list"),
+        ]
+        for args, endpoint in commands:
+            with self.subTest(args=args), patch.object(cli.daemon_mod, "probe_daemon", return_value=info) as probe, \
+                    patch.object(cli.daemon_mod, "_request", return_value={}) as request, redirect_stdout(io.StringIO()):
+                cli.main(args + ["--json"])
+                probe.assert_called_once()
+                request.assert_called_once()
+                self.assertIs(request.call_args.args[0], info)
+                self.assertEqual(request.call_args.args[2], endpoint)
+
+    def test_loopback_keeps_explicit_default_port_for_host_validation(self):
+        with patch("http.client.HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.read.return_value = b"{}"
+            cli.daemon_mod.daemon_request("GET", "/api/state", info={"port": 80, "token": "test"})
+        self.assertEqual(connection.return_value.request.call_args.args[3]["Host"], "127.0.0.1:80")
+
+    def test_status_does_not_probe_individual_tunnels_or_editors(self):
+        with patch.object(borrower_tools, "_tailscale_self", return_value=(False, "", "", "")), \
+                patch.object(borrower_tools, "easytier_status", return_value={"ready": True}), \
+                patch.object(borrower_tools, "list_imported_links", return_value=[{}]) as links, \
+                patch.object(shutil, "which") as which, redirect_stdout(io.StringIO()) as output:
+            cli.main(["status", "--json"])
+        links.assert_called_once_with(include_et_status=False)
+        which.assert_not_called()
+        self.assertEqual(json.loads(output.getvalue())["imported_links"], 1)
+
     def test_check_json_success(self):
-        with patch.object(cli.relay_check, "check", side_effect=lambda targets: print("检查通过")), \
+        with patch.object(relay_check, "check", side_effect=lambda targets: print("检查通过")), \
                 redirect_stdout(io.StringIO()) as output:
             cli.main(["check", "--json"])
         self.assertEqual(json.loads(output.getvalue()), {"ok": True, "messages": ["检查通过"]})
@@ -41,7 +147,7 @@ class CliTests(LocalCase):
         def failed(targets):
             print("检查中")
             raise ValueError("主机出错")
-        with patch.object(cli.relay_check, "check", side_effect=failed), \
+        with patch.object(relay_check, "check", side_effect=failed), \
                 redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as exc:
             cli.main(["--json", "check"])
         self.assertEqual(exc.exception.code, 1)

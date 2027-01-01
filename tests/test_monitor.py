@@ -135,6 +135,100 @@ class MonitorTests(LocalCase):
                 for table in ("samples", "blocks"):
                     self.assertEqual(db.execute("SELECT t FROM " + table).fetchall(), [(now,)])
 
+    def test_legacy_import_rebuilds_late_blocks_and_keeps_first_duplicate(self):
+        path = mon._history_path("host", "lab")
+        now = 20_000 * 86400
+
+        def line(offset, util):
+            return json.dumps(mon._sample_record(now + offset, [dict(GPU, util=util)]))
+
+        lines = [line(0, 20), line(60, 40), line(300, 30), line(30, 8), line(0, 95), "invalid"]
+        path.write_text("\n".join(lines), encoding="utf-8")
+        with patch.object(mon.time, "time", return_value=now+600):
+            first = mon.history_view("host", "lab", 7*86400)
+            self.assertEqual([r.get("n", 1) for r in first["history"]], [3, 1])
+            self.assertEqual(first["history"][0]["gpus"][0]["peak_t"], now+60)
+            stamp = path.stat().st_mtime_ns
+            lines.extend([line(0, 99), line(90, 78)])
+            path.write_text("\n".join(lines), encoding="utf-8")
+            os.utime(path, ns=(stamp, stamp+2_000_000_000))
+            second = mon.history_view("host", "lab", 7*86400)
+            self.assertEqual([r.get("n", 1) for r in second["history"]], [4, 1])
+            card = second["history"][0]["gpus"][0]
+            self.assertEqual((card["sum_u"], card["peak_t"]), (146, now+90))
+            self.assertEqual(path.read_text(encoding="utf-8"), "\n".join(lines))
+
+    def test_local_hour_matches_localtime_even_just_before_the_hour(self):
+        import math
+        times = [1700002800+i*3600 for i in range(24)]
+        times += [math.nextafter(t, 0) for t in times]
+        self.assertEqual(mon._local_hours([(t, "") for t in times]), tuple(time.localtime(t)[:4] for t in times))
+
+    def test_section_boundaries_preserve_rolling_mean_peaks_and_local_hours(self):
+        midnight = 20_000 * 86400
+        now = midnight + 1200
+        for blocks, step in ((False, 30), (True, 300)):
+            records = []
+            for k in range(601):
+                if k in (278, 279, 280):
+                    continue
+                t = now - (600-k)*step
+                cards = (0, 2) if k < 597 else (2,)
+                records.append(dict(t=t, start=t-step+30, n=step//30,
+                                    gpus=[dict(i=i, u=k%99, m=600-k, mt=4096) for i in cards]))
+            encoded = list(map(mon._encode, records))
+            cutoff = records[6]["t"]
+            # A local half-hour offset splits the same heatmap cell over two UTC sections.
+            with patch.object(mon.time, "time", return_value=now), \
+                    patch.object(mon, "_local_hours", side_effect=lambda rows: tuple(time.gmtime(t+1800)[:4] for t, _ in rows)):
+                expected = mon._window(records, now-cutoff)
+                points, hours = mon._series(encoded, cutoff, blocks=blocks, include_hours=True)
+                self.assertEqual(points, expected)
+                self.assertEqual(sum(h["stamp"].endswith(" 00") for h in hours[-2:]), 1)
+                self.assertEqual(sum(g["n"] for g in hours[-1]["gpus"] if g["i"] == 2),
+                                 sum(r["n"] for r in records if r["t"] >= midnight - 1800))
+                # A caller editing its response must not change the next one.
+                points[-1]["gpus"][0]["avg"] = -1
+                hours[-1]["gpus"][0]["n"] = -1
+                fresh, fresh_hours = mon._series(encoded, cutoff, blocks=blocks, include_hours=True)
+                self.assertEqual(fresh, expected)
+                self.assertGreater(fresh_hours[-1]["gpus"][0]["n"], 0)
+            with patch.object(mon, "_local_hours", side_effect=lambda rows: tuple(time.gmtime(t)[:4] for t, _ in rows)):
+                _, utc = mon._series(encoded, cutoff, blocks=blocks, include_hours=True)
+            self.assertEqual(sum(g["n"] for g in utc[-1]["gpus"] if g["i"] == 2),
+                             sum(r["n"] for r in records if r["t"] >= midnight))
+
+    def test_backfill_and_expiry_invalidate_only_matching_history(self):
+        now = 20_000 * 86400 + 600
+        path = mon._history_path("host", "lab")
+        with patch.object(mon.time, "time", return_value=now):
+            sample = mon._sample_record(now, [GPU])
+            first = mon.history_view("host", "lab", 7*86400, sample)
+            self.assertEqual(mon.history_view("host", "lab", 7*86400), first)
+            # Simulate another writer changing a block without changing its primary key.
+            changed = mon._sample_record(now, [dict(GPU, util=92)])
+            with mon._database(path) as db:
+                db.execute("INSERT OR REPLACE INTO samples VALUES (?,?)", mon._encode(changed))
+                mon._update_blocks(db, now, now + mon.BLOCK_SECONDS)
+                db.commit()
+            second = mon.history_view("host", "lab", 7*86400)
+            self.assertEqual(second["history"][0]["gpus"][0]["u"], 92)
+            self.assertEqual(second["hours"][0]["gpus"][0]["peak"], 92)
+        with patch.object(mon.time, "time", return_value=now+mon.MAX_HISTORY_AGE_SEC+1):
+            self.assertEqual(mon.history_view("host", "lab"), {"history": [], "hours": []})
+
+    def test_legacy_nested_values_cannot_mutate_cached_readings(self):
+        sample = mon._sample_record(300, [GPU])
+        sample["extra"] = {"labels": ["old"]}
+        sample["gpus"][0]["meta"] = [1, 2]
+        rows = [mon._encode(sample)]
+        points, _ = mon._series(rows, 0, blocks=False, include_hours=False)
+        points[0]["extra"]["labels"].clear()
+        points[0]["gpus"][0]["meta"].append(3)
+        fresh, _ = mon._series(rows, 0, blocks=False, include_hours=False)
+        self.assertEqual(fresh[0]["extra"], sample["extra"])
+        self.assertEqual(fresh[0]["gpus"][0]["meta"], [1, 2])
+
     def test_service_collects_without_a_page_and_stops(self):
         hosts_store.upsert_host(self.host)
         collected = threading.Event()
